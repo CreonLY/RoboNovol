@@ -94,6 +94,7 @@ export default function Home() {
 
   const [brief, setBrief] = useState("");
   const [chapterIdx, setChapterIdx] = useState(1);
+  const [policy, setPolicy] = useState<"auto" | "forbid" | "require">("auto");
 
   const [running, setRunning] = useState(false);
   const [steps, setSteps] = useState<StepView[]>([]);
@@ -194,7 +195,7 @@ export default function Home() {
       const res = await fetch("/api/generate", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ chapterIdx, brief }),
+        body: JSON.stringify({ chapterIdx, brief, ruleBreakPolicy: policy }),
       });
 
       if (!res.ok || !res.body) {
@@ -469,6 +470,19 @@ export default function Home() {
                   onChange={(e) => setBrief(e.target.value)}
                   placeholder="如：让主角第一次动用金手指，但代价要显现"
                 />
+              </div>
+              <div className="field" style={{ width: 168, marginBottom: 0 }}>
+                <label>破戒策略（作者决定）</label>
+                <select
+                  value={policy}
+                  onChange={(e) =>
+                    setPolicy(e.target.value as "auto" | "forbid" | "require")
+                  }
+                >
+                  <option value="auto">auto · 模型判断</option>
+                  <option value="require">require · 必须破戒</option>
+                  <option value="forbid">forbid · 禁止破戒</option>
+                </select>
               </div>
               <button
                 className="btn primary"

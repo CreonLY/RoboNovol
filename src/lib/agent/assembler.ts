@@ -1,7 +1,7 @@
 import type { ChatMessage } from "../llm/gateway";
 import { estimateTokens } from "../llm/gateway";
 import type { CharacterRow, ProjectRow, ThreadRow, WorldRuleRow } from "../db";
-import type { ChapterOutline } from "./schemas";
+import type { ChapterOutline, RuleBreakPolicy } from "./schemas";
 import { loadConstitution, loadDraftSkill, loadOutlineSkill } from "./prompts";
 
 /**
@@ -256,11 +256,30 @@ function buildHardRequirements(state: StoryState, outline: ChapterOutline): stri
   ].join("\n");
 }
 
+/**
+ * 破戒策略：这是**作者决策**，不是模型决策。
+ *
+ * 为什么必须有这个开关：一旦"破戒"被标成 escalated + 至少 5 拍，
+ * 模型的最优解就变成"干脆不破戒"——省事、零风险、还能通过校验。
+ * 剧情里的关键冲突会因此被悄悄抹掉。惩罚之外必须给出许可。
+ */
+const POLICY_TEXT: Record<RuleBreakPolicy, string> = {
+  require:
+    "【本章破戒策略：必须破戒】本章必须让至少一个角色违反【世界硬规则】中的戒律，并当场写出反噬。" +
+    "不要因为代价高就回避——回避破戒等于偏离章纲，是最严重的失败。",
+  forbid:
+    "【本章破戒策略：禁止破戒】本章任何角色都不得违反戒律。把越界情节留给后续章节。",
+  auto:
+    "【本章破戒策略：自行判断】只有情节确实需要时才破戒；但不要为了逃避代价而削弱冲突、" +
+    "更不要把该发生的破戒改写成一个更安全的替代情节。",
+};
+
 /** 章纲阶段：需要"看得到全局"，所以带全部未回收线索和前文结尾。 */
 export function assembleOutlineContext(
   state: StoryState,
   brief: string,
   budget = DEFAULT_TOKEN_BUDGET,
+  policy: RuleBreakPolicy = "auto",
 ): Assembled {
   const sections: Sec[] = [
     {
@@ -295,6 +314,8 @@ export function assembleOutlineContext(
       content: [
         `即将撰写：第 ${state.nextIdx} 章`,
         brief.trim() ? `作者要求：${brief.trim()}` : "作者未提出额外要求，按已有线索自然推进。",
+        "",
+        POLICY_TEXT[policy],
       ].join("\n"),
     },
   ];

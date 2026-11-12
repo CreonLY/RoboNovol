@@ -11,7 +11,7 @@ import {
 import { loadModelConfig } from "../config";
 import { callStructured, streamChat, type Usage } from "../llm/gateway";
 import { assembleDraftContext, assembleOutlineContext, type StoryState } from "./assembler";
-import { ChapterOutlineSchema, type ChapterOutline } from "./schemas";
+import { buildChapterOutlineSchema, type ChapterOutline, type RuleBreakPolicy } from "./schemas";
 import { finishRun, runStep, startRun, type Emit } from "./loop";
 
 /**
@@ -30,6 +30,8 @@ export type GenerateChapterInput = {
   chapterIdx?: number;
   brief?: string;
   tokenBudget?: number;
+  /** 破戒策略由作者决定，不交给模型。见 schemas.ts 的 RuleBreakPolicy。 */
+  ruleBreakPolicy?: RuleBreakPolicy;
 };
 
 export type GenerateChapterResult = {
@@ -169,8 +171,13 @@ export async function generateChapter(
   const project = getOrCreateDefaultProject();
   const idx = input.chapterIdx ?? nextChapterIdx(project.id);
   const budget = input.tokenBudget ?? 12_000;
+  const policy: RuleBreakPolicy = input.ruleBreakPolicy ?? "auto";
 
-  const runId = startRun(project.id, "generate-chapter", { idx, brief: input.brief ?? "" });
+  const runId = startRun(project.id, "generate-chapter", {
+    idx,
+    brief: input.brief ?? "",
+    ruleBreakPolicy: policy,
+  });
   emit({ type: "run", runId, chapterIdx: idx });
 
   const state = loadStoryState(project.id, idx);
@@ -185,7 +192,7 @@ export async function generateChapter(
       name: "outline",
       emit,
       fn: async (stepId) => {
-        const ctx = assembleOutlineContext(state, input.brief ?? "", budget);
+        const ctx = assembleOutlineContext(state, input.brief ?? "", budget, policy);
         emit({
           type: "context",
           step: "outline",
@@ -196,7 +203,7 @@ export async function generateChapter(
         const res = await callStructured({
           cfg,
           messages: ctx.messages,
-          schema: ChapterOutlineSchema,
+          schema: buildChapterOutlineSchema(policy),
           runId,
           stepId,
         });
