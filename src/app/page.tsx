@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { ModelConfigPatch } from "@/lib/config";
 
 type PublicCfg = {
   baseUrl: string;
@@ -53,6 +54,30 @@ const DEFAULT_CFG: PublicCfg = {
   hasApiKey: false,
   apiKeyHint: "",
 };
+
+/**
+ * 视图对象 → 写命令。
+ *
+ * 只挑可写字段，绝不 `{ ...cfg }`：
+ * PublicCfg 里的 hasApiKey / apiKeyHint 是服务端派生出来的只读字段，回传回去
+ * 就是"把 response 当 request"，服务端 strict 契约会直接拒掉。
+ *
+ * 这里用 ModelConfigPatch 标注返回类型，而不是手写一个匿名对象——
+ * 一旦将来服务端加了字段、前端漏了同步，tsc 会在这里报错，而不是等用户点保存时 422。
+ */
+function toModelConfigPatch(cfg: PublicCfg, apiKey: string): ModelConfigPatch {
+  const patch: ModelConfigPatch = {
+    baseUrl: cfg.baseUrl,
+    model: cfg.model,
+    temperature: cfg.temperature,
+    maxTokens: cfg.maxTokens,
+    jsonMode: cfg.jsonMode,
+  };
+  const key = apiKey.trim();
+  // 空串不发：语义是"不修改密钥"，省略字段比发空串更不容易被误解析
+  if (key) patch.apiKey = key;
+  return patch;
+}
 
 export default function Home() {
   const [cfg, setCfg] = useState<PublicCfg>(DEFAULT_CFG);
@@ -116,7 +141,7 @@ export default function Home() {
     const res = await fetch("/api/settings", {
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ...cfg, apiKey }),
+      body: JSON.stringify(toModelConfigPatch(cfg, apiKey)),
     });
     const data = await res.json();
     if (!res.ok) {
