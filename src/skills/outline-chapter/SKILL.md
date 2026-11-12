@@ -62,6 +62,7 @@
   "costTier": "escalated",
   "costBeat": "本章必须兑现的代价，写成读者可见的样子",
   "costDelta": "比常规代价重在哪一维（仅 escalated 时必填）",
+  "costSource": "本次代价依据的世界规则名，必须与【世界硬规则】中的标题逐字一致",
   "ruleBreaks": [
     { "rule": "被违反的戒律原文", "consequence": "同一场景内必须发生的反噬" }
   ],
@@ -80,6 +81,7 @@
 | `costTier` | 只能是 `baseline` 或 `escalated` |
 | `costBeat` | 必填，不得为「无」；必须能对应到某个 beat |
 | `costDelta` | `escalated` 时必填且要写清维度；`baseline` 时可留空 |
+| `costSource` | 破戒时必填，且必须是【世界硬规则】里已有的规则名 |
 | `ruleBreaks` | 空数组表示本章不破戒；非空时每条必须有 `consequence` |
 
 ### 跨字段一致性（会被代码校验，写错直接打回重写）
@@ -87,6 +89,15 @@
 - `ruleBreaks` 非空 ⟺ `costTier === "escalated"`
 - `costTier === "escalated"` ⟹ `costDelta` 非空且写清维度
 - `ruleBreaks` 为空 ⟹ `costTier === "baseline"`
+- `ruleBreaks` 非空 ⟹ `costSource` 必须是已定义的规则名
+
+### 代价只能"取用"，不能"创作"
+
+破戒代价必须是那条规则 `violation_cost` 里已经写好的内容，你可以写得更具体、更有画面，
+但**不许新增惩罚项**，更**不许把另一条规则的惩罚挪过来用**。
+
+> 反例（真实踩过）：本章只破了「不问死者是谁」，却在代价里加了「失聪半日」——
+> 那是「止响之限」的惩罚。这等于凭空发明世界规则，后面的章节再也收不回来。
 
 ## 自检（输出前逐条过一遍）
 
@@ -98,6 +109,7 @@
 - [ ] **`costBeat` 写的是可见的画面，不是抽象说明，且能找到对应的 beat**
 - [ ] **`escalated` 时，`costDelta` 说清了"比基准重在哪一维"**
 - [ ] **若 `ruleBreaks` 非空：反噬写在同一个场景里，且 beats 有对应的一拍**
+- [ ] **`costSource` 指向的规则名确实存在，且代价内容取自那条规则的 `violation_cost`，没有夹带别的规则的惩罚**
 - [ ] 章末钩子制造了信息差或风险升级
 - [ ] 没有出现"主角突然想到"这类无信息增量桥段
 - [ ] 没有为了让情节顺滑而重新解释世界规则

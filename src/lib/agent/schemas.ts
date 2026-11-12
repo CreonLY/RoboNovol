@@ -52,6 +52,13 @@ const OutlineObject = z.object({
     )
     .default([]),
 
+  /**
+   * 本章代价依据的世界规则名。
+   * 存在的意义：防止模型"发明"代价——包括把没破的那条规则的惩罚挪用过来。
+   * 规则表是权威，代价只能从表里取，不能临场创作。
+   */
+  costSource: z.string().default(""),
+
   assumptions: z.array(z.string()).default([]),
 });
 
@@ -63,7 +70,10 @@ const OutlineObject = z.object({
  *   require —— 本章必须破戒（ruleBreaks 不得为空，逼模型不要回避冲突）
  *   auto    —— 由模型判断（默认）
  */
-export const buildChapterOutlineSchema = (policy: RuleBreakPolicy = "auto") =>
+export const buildChapterOutlineSchema = (
+  policy: RuleBreakPolicy = "auto",
+  ruleNames: string[] = [],
+) =>
   OutlineObject.superRefine((val, ctx) => {
     // 破戒 + 反噬至少要占两拍，否则必然被压成一句带过
     if (val.ruleBreaks.length > 0 && val.beats.length < 5) {
@@ -128,6 +138,21 @@ export const buildChapterOutlineSchema = (policy: RuleBreakPolicy = "auto") =>
         path: ["ruleBreaks"],
         message: "作者指定本章不得破戒，请把破戒情节留到后续章节",
       });
+    }
+
+    // 代价必须来自已定义的世界规则：不许发明，也不许挪用别条规则的惩罚
+    if (val.ruleBreaks.length > 0 && ruleNames.length > 0) {
+      const source = val.costSource.trim();
+      if (!ruleNames.includes(source)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["costSource"],
+          message:
+            `costSource 必须是已定义的世界规则之一（${ruleNames.join(" / ")}），当前是「${source}」。` +
+            "禁止发明新的惩罚，也禁止把没有被破的规则的惩罚挪用过来——" +
+            "例如破了「不问死者是谁」，却罚「失聪半日」（那是「止响之限」的惩罚）",
+        });
+      }
     }
   });
 

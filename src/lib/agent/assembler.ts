@@ -292,7 +292,15 @@ export function assembleOutlineContext(
         .filter(Boolean)
         .join("\n"),
     },
-    { name: "世界硬规则（含代价梯度）", content: renderRules(state.rules) },
+    {
+      name: "世界硬规则（含代价梯度）",
+      content:
+        renderRules(state.rules) +
+        "\n\n【使用纪律】代价只能取自某条规则已定义的「破戒代价」。\n" +
+        "禁止发明新的惩罚项，也禁止把没被破的那条规则的惩罚挪用过来" +
+        "（例如破了「不问死者是谁」，却罚「失聪半日」——那是「止响之限」的惩罚）。\n" +
+        "costSource 必须填你依据的规则名。",
+    },
     {
       name: "风格样本（仅用于判断节奏与语感）",
       content: state.project.style_sample

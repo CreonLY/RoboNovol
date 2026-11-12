@@ -203,7 +203,10 @@ export async function generateChapter(
         const res = await callStructured({
           cfg,
           messages: ctx.messages,
-          schema: buildChapterOutlineSchema(policy),
+          schema: buildChapterOutlineSchema(
+            policy,
+            state.rules.map((r) => r.name),
+          ),
           runId,
           stepId,
         });
