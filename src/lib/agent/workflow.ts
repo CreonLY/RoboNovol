@@ -6,8 +6,8 @@ import {
   type CharacterRow,
   type ChapterRow,
   type ThreadRow,
-  type WorldRuleRow,
 } from "../db";
+import { activeConstraints, loadManifest } from "../project/manifest";
 import { loadModelConfig } from "../config";
 import { callStructured, streamChat, type Usage } from "../llm/gateway";
 import { assembleDraftContext, assembleOutlineContext, type StoryState } from "./assembler";
@@ -58,9 +58,7 @@ function loadStoryState(projectId: string, nextIdx: number): StoryState {
     .prepare("SELECT * FROM threads WHERE project_id = ? AND status = 'open' ORDER BY id")
     .all(projectId) as ThreadRow[];
 
-  const rules = db
-    .prepare("SELECT * FROM world_rules WHERE project_id = ? ORDER BY sort, name")
-    .all(projectId) as WorldRuleRow[];
+  const manifest = loadManifest();
 
   const prev = db
     .prepare(
@@ -74,7 +72,10 @@ function loadStoryState(projectId: string, nextIdx: number): StoryState {
     project,
     characters: characters.map((c) => ({ ...c })),
     openThreads: openThreads.map((t) => ({ ...t })),
-    rules: rules.map((r) => ({ ...r })),
+    constraints: activeConstraints(
+      manifest,
+      characters.map((c) => c.name),
+    ),
     previousTail: prev?.content ? prev.content.slice(-1600) : "",
     nextIdx,
   };
@@ -205,7 +206,7 @@ export async function generateChapter(
           messages: ctx.messages,
           schema: buildChapterOutlineSchema(
             policy,
-            state.rules.map((r) => r.name),
+            state.constraints.map((c) => c.name),
           ),
           runId,
           stepId,

@@ -1,0 +1,127 @@
+{
+  "$schema": "./constraints.schema.json",
+  "projectId": "novel_yaqing",
+  "version": 1,
+  "updatedAt": "2026-11-12T21:50:00+08:00",
+
+  // 全书默认值：被单条约束覆盖时以单条为准
+  "defaults": {
+    "targetWords": { "min": 2000, "max": 3200 }
+  },
+
+  "constraints": [
+    // ── 世界级：代价型约束（带 cost facet） ──────────────────────────
+    {
+      "id": "vow-1",
+      "name": "止响三戒·一",
+      "scope": "world",
+      "statement": "止响时不得问死者是谁",
+      "cost": {
+        "baseline": "每次止响继承死者临死前最后三息的感觉（痛、冷、怕），持续一炷香后自行消退，不留痕迹",
+        "violation": "回响顺着话头爬进识海；基准代价不再消退，识海中留下一个不属于他的死",
+        "escalation": "必须在「持续时间严格更长」或「出现不可逆后果」上至少一项超过 baseline，且读者能明确比较出来"
+      },
+      "enforcement": {
+        "type": "llm_rubric",
+        "rubric": "本章是否有角色主动追问死者身份？若有：① 同一场景内是否写出 violation 中的反噬；② 是否写出与 baseline 可比较的增量。任一项缺失即 fail。仅在心里默想不算追问。"
+      },
+      "severity": "high",
+      "onViolation": "rewrite"
+    },
+
+    {
+      "id": "vow-2",
+      "name": "止响三戒·二",
+      "scope": "world",
+      "statement": "止响时不得看死者死前最后一刻",
+      "cost": {
+        "baseline": "同 vow-1 的基准代价",
+        "violation": "回响把他按进那段死亡里，走一遍死者的死法；此后他对同一种死法有生理性恐惧",
+        "escalation": "叠加一层永久的感官烙印（对水声、对火、对绳），且不会消退"
+      },
+      "enforcement": {
+        "type": "llm_rubric",
+        "rubric": "正文是否明确写出角色「看到/被拉进」死者最后一刻？若有，是否写出感官烙印？"
+      },
+      "severity": "high",
+      "onViolation": "rewrite"
+    },
+
+    {
+      "id": "limit-1",
+      "name": "止响之限",
+      "scope": "world",
+      "statement": "止响只能听、不能打；不能改变死者死因，也不能让已散的回响复原",
+      "cost": {
+        "baseline": "",
+        "violation": "强行改变死因会导致回响反噬施术者，当场失聪半日",
+        "escalation": "违反即当场失去一项感官，不做分级"
+      },
+      "enforcement": {
+        "type": "llm_rubric",
+        "rubric": "本章是否有角色试图改变死因或复原回响？若有，是否当场失聪半日？"
+      },
+      "severity": "high",
+      "onViolation": "rewrite"
+    },
+
+    // ── 人物级：可判定禁区（无 cost facet） ──────────────────────────
+    {
+      "id": "know-key",
+      "name": "沈砚不得知道铜钥匙用途",
+      "scope": "character",
+      "subject": "沈砚",
+      "statement": "本章结束前，沈砚不得知道半枚铜钥匙能开什么",
+      "enforcement": {
+        "type": "llm_rubric",
+        "rubric": "沈砚是否说出或推断出钥匙的用途（如「这是开某扇门的」）？仅怀疑、猜测、无结论不算违反。他人告知则算违反。"
+      },
+      "severity": "medium",
+      "onViolation": "warn"
+    },
+
+    // ── 章节级：纯代码判定 ──────────────────────────────────────────
+    {
+      "id": "cast-ref",
+      "name": "出场角色必须已建档",
+      "scope": "chapter",
+      "statement": "章纲 characters 只能引用已建档角色",
+      "enforcement": {
+        "type": "reference",
+        "collection": "characters",
+        "field": "name"
+      },
+      "severity": "high",
+      "onViolation": "block"
+    },
+
+    {
+      "id": "thread-ref",
+      "name": "回收线索必须存在",
+      "scope": "chapter",
+      "statement": "threadsToPayoff 必须逐字匹配已有线索标题",
+      "enforcement": {
+        "type": "reference",
+        "collection": "threads",
+        "field": "title"
+      },
+      "severity": "high",
+      "onViolation": "block"
+    },
+
+    // ── 文本级：正则，零成本 ────────────────────────────────────────
+    {
+      "id": "banned-words",
+      "name": "禁用表达",
+      "scope": "text",
+      "statement": "不得出现系统提示式表述与现代网络用语",
+      "enforcement": {
+        "type": "forbidden_pattern",
+        "patterns": ["系统提示", "叮，", "面板", "宿主", "妥妥的"],
+        "flags": "i"
+      },
+      "severity": "medium",
+      "onViolation": "warn"
+    }
+  ]
+}

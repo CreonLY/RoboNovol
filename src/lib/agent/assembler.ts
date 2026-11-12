@@ -1,6 +1,7 @@
 import type { ChatMessage } from "../llm/gateway";
 import { estimateTokens } from "../llm/gateway";
-import type { CharacterRow, ProjectRow, ThreadRow, WorldRuleRow } from "../db";
+import type { CharacterRow, ProjectRow, ThreadRow } from "../db";
+import type { Constraint } from "../project/manifest";
 import type { ChapterOutline, RuleBreakPolicy } from "./schemas";
 import { loadConstitution, loadDraftSkill, loadOutlineSkill } from "./prompts";
 
@@ -26,7 +27,7 @@ export type StoryState = {
   project: ProjectRow;
   characters: CharacterRow[];
   openThreads: ThreadRow[];
-  rules: WorldRuleRow[];
+  constraints: Constraint[];
   previousTail: string;
   nextIdx: number;
 };
@@ -97,22 +98,25 @@ function renderCharacters(characters: CharacterRow[]): string {
 }
 
 /**
- * 世界硬规则：必须逐条、结构化地进上下文。
+ * 项目约束：必须逐条、结构化地进上下文。
  *
  * 为什么不能只写在 premise 散文里：
- *   散文里的规则没有"基准代价"和"破戒代价"的对照，模型无法判断"更重"是什么意思，
+ *   散文里的规则没有"基准代价"和"违约代价"的对照，模型无法判断"更重"是什么意思，
  *   于是它会给出与常规等价的代价，并且自认为完全合规。
  */
-function renderRules(rules: WorldRuleRow[]): string {
-  if (rules.length === 0) {
-    return "（尚未定义世界硬规则。若本章出现戒律、代价、能力上限，必须写进 assumptions。）";
+export function renderConstraints(constraints: Constraint[]): string {
+  if (constraints.length === 0) {
+    return "（本书未定义约束。若本章出现戒律、代价、能力上限，必须写进 assumptions。）";
   }
-  return rules
-    .map((r) => {
-      const lines = [`### ${r.name}`, `- 规则：${r.statement}`];
-      if (r.baseline_cost) lines.push(`- 常规代价（每次施术/触发的固定价）：${r.baseline_cost}`);
-      if (r.violation_cost) lines.push(`- 破戒代价（在常规之上叠加，不是替代）：${r.violation_cost}`);
-      if (r.escalation) lines.push(`- 升级要求：${r.escalation}`);
+  return constraints
+    .map((c) => {
+      const lines = [`### ${c.id}｜${c.name}`, `- 规则：${c.statement}`];
+      if (c.cost) {
+        if (c.cost.baseline) lines.push(`- 守规代价（每次触发的固定价）：${c.cost.baseline}`);
+        lines.push(`- 违约代价（在守规代价之上叠加，不是替代）：${c.cost.violation}`);
+        lines.push(`- 升级判据：${c.cost.escalation}`);
+        lines.push("- 注意：代价只能取自本条的「违约代价」，不得新增惩罚项，也不得挪用其他约束的惩罚");
+      }
       return lines.join("\n");
     })
     .join("\n\n");
@@ -207,9 +211,9 @@ function build(
  * 让"更重"变成一个可被检查的命题，而不是形容词。
  */
 function buildHardRequirements(state: StoryState, outline: ChapterOutline): string {
-  const baseline = state.rules
-    .filter((r) => r.baseline_cost.trim())
-    .map((r) => `「${r.name}」${r.baseline_cost}`)
+  const baseline = state.constraints
+    .filter((c) => c.cost?.baseline?.trim())
+    .map((c) => `「${c.name}」${c.cost?.baseline}`)
     .join("\n");
 
   const costBlock =
@@ -293,13 +297,12 @@ export function assembleOutlineContext(
         .join("\n"),
     },
     {
-      name: "世界硬规则（含代价梯度）",
+      name: "项目约束（法条，见 constraints.json）",
       content:
-        renderRules(state.rules) +
-        "\n\n【使用纪律】代价只能取自某条规则已定义的「破戒代价」。\n" +
-        "禁止发明新的惩罚项，也禁止把没被破的那条规则的惩罚挪用过来" +
-        "（例如破了「不问死者是谁」，却罚「失聪半日」——那是「止响之限」的惩罚）。\n" +
-        "costSource 必须填你依据的规则名。",
+        renderConstraints(state.constraints) +
+        "\n\n【使用纪律】代价只能取自某条约束已定义的「违约代价」。\n" +
+        "禁止发明新的惩罚项，也禁止把没被违反的那条约束的惩罚挪用过来" +
+        "（例如破了「不问死者是谁」，却罚「失聪半日」——那是「止响之限」的惩罚）。",
     },
     {
       name: "风格样本（仅用于判断节奏与语感）",
@@ -354,7 +357,10 @@ export function assembleDraftContext(
         .filter(Boolean)
         .join("\n"),
     },
-    { name: "世界硬规则（含代价梯度，违反即重写）", content: renderRules(state.rules) },
+    {
+      name: "项目约束（含代价梯度，违反即重写）",
+      content: renderConstraints(state.constraints),
+    },
     {
       name: "风格样本（模仿其句长与对话密度，不要抄内容）",
       content: state.project.style_sample
