@@ -17,12 +17,15 @@
 
 ## 快速开始
 
-要求 **Node.js ≥ 22.5**（用到内置 `node:sqlite`，无需原生编译）。
+要求 **Node.js ≥ 22.5**（用到内置 `node:sqlite`，无需原生编译）。本机实测：Node 24 / Node 26 均可用。
 
-```bash
-npm i -g pnpm      # 或用 corepack enable
-pnpm install
-pnpm dev           # http://127.0.0.1:3000
+> **注意**：Node 25 起官方已移除 `corepack`，`corepack enable` 不再可用。本项目因此改用 npm，
+> 不需要任何额外的包管理器。
+
+```powershell
+cd D:\Projects\NovelHelper
+npm install
+npm run dev          # http://127.0.0.1:3000
 ```
 
 首次打开：
@@ -72,8 +75,10 @@ pnpm dev           # http://127.0.0.1:3000
 
 ## 环境说明
 
-- Windows 上 pnpm 建符号链接会栈溢出，已在 `pnpm-workspace.yaml` 固定 `nodeLinker: hoisted`。
-- `pnpm build` 需要能 fork 子进程（Next 的静态生成），在受限沙箱里会报 `spawn EPERM`。
+- 包管理用 **npm**（Node 自带）。Node 25+ 已移除 corepack，`corepack enable` 不存在。
+- `npm run build` 需要能 fork 子进程（Next 的静态生成），在受限沙箱里会报 `spawn EPERM`。
+- 若 npm 报 `EPERM mkdir ...\npm-cache`，说明默认缓存在受限目录外，用
+  `npm install --cache .npm-cache` 指到项目内。
 
 ## 下一步
 
