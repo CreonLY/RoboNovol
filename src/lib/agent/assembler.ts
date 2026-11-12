@@ -55,6 +55,15 @@ function parseList(raw: string): string[] {
   }
 }
 
+function parseRecord(raw: string): Record<string, unknown> {
+  try {
+    const v: unknown = JSON.parse(raw);
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
 function clip(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   return `${text.slice(0, maxChars)}\n…（此处截断）`;
@@ -74,6 +83,13 @@ function renderCharacters(characters: CharacterRow[]): string {
       if (knows.length) lines.push(`- 已知：${knows.join("；")}`);
       if (doesnt.length) lines.push(`- 不知道（重要）：${doesnt.join("；")}`);
       if (constraints.length) lines.push(`- 行为铁律：${constraints.join("；")}`);
+      // state 是"会变的量"，必须进上下文——否则模型不知道主角已经重伤、已经透支、已经快疯
+      const stateEntries = Object.entries(parseRecord(c.state));
+      if (stateEntries.length) {
+        lines.push(
+          `- 当前状态：${stateEntries.map(([k, v]) => `${k}=${String(v)}`).join("；")}`,
+        );
+      }
       return lines.join("\n");
     })
     .join("\n\n");
