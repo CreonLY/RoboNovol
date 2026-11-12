@@ -272,10 +272,25 @@ export function assembleDraftContext(
       optional: true,
     },
     {
-      name: "硬性要求",
+      name: "硬性要求（违反即重写）",
       content: [
         `- 目标字数：约 ${outline.targetWords} 字`,
-        `- 章末必须落在：${outline.hook}`,
+        "",
+        "【必须兑现的代价】—— 这一条不可省略、不可后移、不可用一句话带过：",
+        outline.costBeat,
+        "",
+        "【破戒与反噬】" +
+          (outline.ruleBreaks.length === 0
+            ? "本章不破戒。若正文中让角色违反任何戒律或世界规则，必须当场写出反噬，不允许无代价越界。"
+            : "本章破戒，破戒与反噬必须在同一场景内完成：\n" +
+              outline.ruleBreaks
+                .map((b) => `- 破「${b.rule}」→ 反噬：${b.consequence}`)
+                .join("\n")),
+        "",
+        "【写作顺序】beats 依次落地 → 兑现代价 → 最后才落章末钩子：" + outline.hook,
+        "",
+        "【禁止】不允许把戒律解释成「情有可原」或「其实可以不遵守」；" +
+          "不允许用叙事逻辑为规则开脱。规则若被违反，代价必须落到纸面上。",
         "- 直接开始写正文，不要标题、不要说明",
       ].join("\n"),
     },
