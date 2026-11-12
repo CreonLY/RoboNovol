@@ -60,22 +60,6 @@ CREATE TABLE IF NOT EXISTS threads (
 );
 CREATE INDEX IF NOT EXISTS idx_threads_project ON threads(project_id, status);
 
--- 世界硬规则：戒律、能力上限、代价梯度。
--- 单独建表而不是塞进 premise 散文里，是因为"规则"需要被逐条引用、逐条校验、
--- 并且要有明确的「基准代价」与「破戒代价」——散文里写不出可比性。
-CREATE TABLE IF NOT EXISTS world_rules (
-  id              TEXT PRIMARY KEY,
-  project_id      TEXT NOT NULL,
-  name            TEXT NOT NULL,
-  statement       TEXT NOT NULL,
-  baseline_cost   TEXT NOT NULL DEFAULT '',
-  violation_cost  TEXT NOT NULL DEFAULT '',
-  escalation      TEXT NOT NULL DEFAULT '',
-  sort            INTEGER NOT NULL DEFAULT 0,
-  updated_at      TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_world_rules_project ON world_rules(project_id, sort);
-
 -- 章节：章纲（JSON）与正文（TEXT）。status 就是审批门禁。
 CREATE TABLE IF NOT EXISTS chapters (
   id          TEXT PRIMARY KEY,
@@ -215,18 +199,6 @@ export type ThreadRow = {
   planned_payoff_ch: number | null;
   actual_payoff_ch: number | null;
   status: string;
-  updated_at: string;
-};
-
-export type WorldRuleRow = {
-  id: string;
-  project_id: string;
-  name: string;
-  statement: string;
-  baseline_cost: string;
-  violation_cost: string;
-  escalation: string;
-  sort: number;
   updated_at: string;
 };
 

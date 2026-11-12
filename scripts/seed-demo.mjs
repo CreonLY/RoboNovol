@@ -39,12 +39,6 @@ CREATE TABLE IF NOT EXISTS threads (
   planned_payoff_ch INTEGER, actual_payoff_ch INTEGER,
   status TEXT NOT NULL DEFAULT 'open', updated_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS world_rules (
-  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT NOT NULL,
-  statement TEXT NOT NULL, baseline_cost TEXT NOT NULL DEFAULT '',
-  violation_cost TEXT NOT NULL DEFAULT '', escalation TEXT NOT NULL DEFAULT '',
-  sort INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
-);
 `);
 
 // 项目 id 以应用实际创建的为准
@@ -59,17 +53,14 @@ try {
 const now = new Date().toISOString();
 const CHARACTER_IDS = ["c_shenyan", "c_laozhou", "c_peijiu"];
 const THREAD_IDS = ["t_key", "t_river"];
-const RULE_IDS = ["r_vows", "r_limit"];
 
 db.prepare(`DELETE FROM characters WHERE id IN (${CHARACTER_IDS.map(() => "?").join(",")})`)
   .run(...CHARACTER_IDS);
 db.prepare(`DELETE FROM threads WHERE id IN (${THREAD_IDS.map(() => "?").join(",")})`)
   .run(...THREAD_IDS);
-db.prepare(`DELETE FROM world_rules WHERE id IN (${RULE_IDS.map(() => "?").join(",")})`)
-  .run(...RULE_IDS);
 
 if (reset) {
-  console.log("已清除示例人物、线索与世界规则。");
+  console.log("已清除示例人物与线索（世界规则已迁移到 projects/yaqing/constraints.json，不在库里）。");
   process.exit(0);
 }
 
@@ -182,54 +173,10 @@ for (const t of threads) {
   );
 }
 
-const rules = [
-  {
-    id: "r_vows",
-    name: "止响三戒",
-    statement:
-      "一、不问死者是谁；二、不看死前最后一刻；三、不替死者说没说完的话。破一戒，回响便顺着话头爬进止响人的识海。",
-    baseline_cost:
-      "每止一次响，继承死者临死前最后三息的感觉（痛、冷、怕），持续一炷香后自行消退，不留痕迹。",
-    violation_cost:
-      "回响顺着话头爬进识海：基准代价不再消退，在识海里留下一个「别人的死」的碎片，此后每次止响都可能被它干扰，且不可逆。",
-    escalation:
-      "破戒级代价必须在「持续时间显著更长」或「出现不可逆后果」上至少一项严格大于基准，且读者能明确比较出来。只把基准代价复述一遍不算升级。",
-    sort: 1,
-  },
-  {
-    id: "r_limit",
-    name: "止响之限",
-    statement:
-      "止响只能听、不能打。不能改变死者死因，也不能让已经散去的回响复原。",
-    baseline_cost: "",
-    violation_cost: "强行改变死因会导致回响反噬施术者，当场失聪半日。",
-    escalation: "违反即当场失去一项感官，不做分级。",
-    sort: 2,
-  },
-];
-
-const insertRule = db.prepare(
-  `INSERT INTO world_rules (id, project_id, name, statement, baseline_cost, violation_cost, escalation, sort, updated_at)
-   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-);
-for (const r of rules) {
-  insertRule.run(
-    r.id,
-    projectId,
-    r.name,
-    r.statement,
-    r.baseline_cost,
-    r.violation_cost,
-    r.escalation,
-    r.sort,
-    now,
-  );
-}
-
 console.log(
-  `已写入：${characters.length} 个人物、${threads.length} 条线索、${rules.length} 条世界规则（project=${projectId}）`,
+  `已写入：${characters.length} 个人物、${threads.length} 条线索（project=${projectId}）`,
 );
 console.log("人物：" + characters.map((c) => c.name).join("、"));
 console.log("线索：" + threads.map((t) => t.title).join("、"));
-console.log("规则：" + rules.map((r) => r.name).join("、"));
+console.log("世界规则不在库中，见 projects/yaqing/constraints.json");
 console.log("\n撤销：node scripts/seed-demo.mjs --reset");
