@@ -1,6 +1,6 @@
 import type { ChatMessage } from "../llm/gateway";
 import { estimateTokens } from "../llm/gateway";
-import type { CharacterRow, ProjectRow, ThreadRow } from "../db";
+import type { CharacterRow, ProjectRow, ThreadRow, WorldRuleRow } from "../db";
 import type { ChapterOutline } from "./schemas";
 import { loadConstitution, loadDraftSkill, loadOutlineSkill } from "./prompts";
 
@@ -26,6 +26,7 @@ export type StoryState = {
   project: ProjectRow;
   characters: CharacterRow[];
   openThreads: ThreadRow[];
+  rules: WorldRuleRow[];
   previousTail: string;
   nextIdx: number;
 };
@@ -90,6 +91,28 @@ function renderCharacters(characters: CharacterRow[]): string {
           `- 当前状态：${stateEntries.map(([k, v]) => `${k}=${String(v)}`).join("；")}`,
         );
       }
+      return lines.join("\n");
+    })
+    .join("\n\n");
+}
+
+/**
+ * 世界硬规则：必须逐条、结构化地进上下文。
+ *
+ * 为什么不能只写在 premise 散文里：
+ *   散文里的规则没有"基准代价"和"破戒代价"的对照，模型无法判断"更重"是什么意思，
+ *   于是它会给出与常规等价的代价，并且自认为完全合规。
+ */
+function renderRules(rules: WorldRuleRow[]): string {
+  if (rules.length === 0) {
+    return "（尚未定义世界硬规则。若本章出现戒律、代价、能力上限，必须写进 assumptions。）";
+  }
+  return rules
+    .map((r) => {
+      const lines = [`### ${r.name}`, `- 规则：${r.statement}`];
+      if (r.baseline_cost) lines.push(`- 常规代价（每次施术/触发的固定价）：${r.baseline_cost}`);
+      if (r.violation_cost) lines.push(`- 破戒代价（在常规之上叠加，不是替代）：${r.violation_cost}`);
+      if (r.escalation) lines.push(`- 升级要求：${r.escalation}`);
       return lines.join("\n");
     })
     .join("\n\n");
@@ -176,6 +199,63 @@ function build(
   };
 }
 
+/**
+ * 正文阶段的硬性要求。
+ *
+ * 代价的量纲不能交给模型估：只写"代价更重"，它会给出一份和基准等价的代价，
+ * 并且自认为合规。所以这里必须给出**可比基准**和**升级的判定维度**，
+ * 让"更重"变成一个可被检查的命题，而不是形容词。
+ */
+function buildHardRequirements(state: StoryState, outline: ChapterOutline): string {
+  const baseline = state.rules
+    .filter((r) => r.baseline_cost.trim())
+    .map((r) => `「${r.name}」${r.baseline_cost}`)
+    .join("\n");
+
+  const costBlock =
+    outline.costTier === "escalated"
+      ? [
+          "【代价等级：破戒级（escalated）】",
+          baseline ? `- 基准代价（必须照付，不是替代）：\n${baseline}` : "- 基准代价：见【世界硬规则】",
+          `- 本章升级增量：${outline.costDelta}`,
+          "- 读者必须能明确判断：这一次比常规更重。至少满足并写出一项：",
+          "  a) 持续时间显著长于基准；",
+          "  b) 多出一个不可逆后果（基准会消退，这个不会）；",
+          "  c) 波及他人，不只是他自己扛。",
+          "- 禁止：把基准代价原样复述一遍，就当作「更重」。",
+        ].join("\n")
+      : [
+          "【代价等级：常规（baseline）】",
+          baseline ? `- 基准代价：\n${baseline}` : "- 基准代价：见【世界硬规则】",
+          "- 必须写出完整的持续时长与体感，不许一句带过；但不得擅自升级。",
+        ].join("\n");
+
+  return [
+    `- 目标字数：约 ${outline.targetWords} 字`,
+    "",
+    "【必须兑现的代价】不可省略、不可后移、不可用一句话带过：",
+    outline.costBeat,
+    "",
+    costBlock,
+    "",
+    "【代价的写法】必须包含一个只有这场死法、这个人才成立的细节。",
+    "禁止通用痛苦模板：跪倒、咬紧牙关、冷汗、指节发白、喉咙发腥。",
+    "写不出这种细节，说明代价还没想清楚，应回章纲阶段重想。",
+    "",
+    "【破戒与反噬】" +
+      (outline.ruleBreaks.length === 0
+        ? "本章不破戒。若正文中让角色违反任何戒律或世界规则，必须当场写出反噬，不允许无代价越界。"
+        : "本章破戒，破戒与反噬必须在同一场景内完成：\n" +
+          outline.ruleBreaks.map((b) => `- 破「${b.rule}」→ 反噬：${b.consequence}`).join("\n")),
+    "",
+    "【写作顺序】beats 依次落地 → 兑现代价 → 最后才落章末钩子：" + outline.hook,
+    "",
+    "【禁止】不允许把戒律解释成「情有可原」或「其实可以不遵守」；" +
+      "不允许用叙事逻辑为规则开脱。规则若被违反，代价必须落到纸面上。",
+    "- 直接开始写正文，不要标题、不要说明",
+  ].join("\n");
+}
+
 /** 章纲阶段：需要"看得到全局"，所以带全部未回收线索和前文结尾。 */
 export function assembleOutlineContext(
   state: StoryState,
@@ -193,6 +273,7 @@ export function assembleOutlineContext(
         .filter(Boolean)
         .join("\n"),
     },
+    { name: "世界硬规则（含代价梯度）", content: renderRules(state.rules) },
     {
       name: "风格样本（仅用于判断节奏与语感）",
       content: state.project.style_sample
@@ -244,6 +325,7 @@ export function assembleDraftContext(
         .filter(Boolean)
         .join("\n"),
     },
+    { name: "世界硬规则（含代价梯度，违反即重写）", content: renderRules(state.rules) },
     {
       name: "风格样本（模仿其句长与对话密度，不要抄内容）",
       content: state.project.style_sample
@@ -273,26 +355,7 @@ export function assembleDraftContext(
     },
     {
       name: "硬性要求（违反即重写）",
-      content: [
-        `- 目标字数：约 ${outline.targetWords} 字`,
-        "",
-        "【必须兑现的代价】—— 这一条不可省略、不可后移、不可用一句话带过：",
-        outline.costBeat,
-        "",
-        "【破戒与反噬】" +
-          (outline.ruleBreaks.length === 0
-            ? "本章不破戒。若正文中让角色违反任何戒律或世界规则，必须当场写出反噬，不允许无代价越界。"
-            : "本章破戒，破戒与反噬必须在同一场景内完成：\n" +
-              outline.ruleBreaks
-                .map((b) => `- 破「${b.rule}」→ 反噬：${b.consequence}`)
-                .join("\n")),
-        "",
-        "【写作顺序】beats 依次落地 → 兑现代价 → 最后才落章末钩子：" + outline.hook,
-        "",
-        "【禁止】不允许把戒律解释成「情有可原」或「其实可以不遵守」；" +
-          "不允许用叙事逻辑为规则开脱。规则若被违反，代价必须落到纸面上。",
-        "- 直接开始写正文，不要标题、不要说明",
-      ].join("\n"),
+      content: buildHardRequirements(state, outline),
     },
   ];
 

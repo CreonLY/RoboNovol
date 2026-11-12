@@ -6,6 +6,7 @@ import {
   type CharacterRow,
   type ChapterRow,
   type ThreadRow,
+  type WorldRuleRow,
 } from "../db";
 import { loadModelConfig } from "../config";
 import { callStructured, streamChat, type Usage } from "../llm/gateway";
@@ -55,6 +56,10 @@ function loadStoryState(projectId: string, nextIdx: number): StoryState {
     .prepare("SELECT * FROM threads WHERE project_id = ? AND status = 'open' ORDER BY id")
     .all(projectId) as ThreadRow[];
 
+  const rules = db
+    .prepare("SELECT * FROM world_rules WHERE project_id = ? ORDER BY sort, name")
+    .all(projectId) as WorldRuleRow[];
+
   const prev = db
     .prepare(
       `SELECT content FROM chapters
@@ -67,6 +72,7 @@ function loadStoryState(projectId: string, nextIdx: number): StoryState {
     project,
     characters: characters.map((c) => ({ ...c })),
     openThreads: openThreads.map((t) => ({ ...t })),
+    rules: rules.map((r) => ({ ...r })),
     previousTail: prev?.content ? prev.content.slice(-1600) : "",
     nextIdx,
   };
