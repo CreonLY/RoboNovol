@@ -8,6 +8,15 @@ import {
   type ThreadRow,
 } from "../db";
 import { activeConstraints, loadManifest } from "../project/manifest";
+import {
+  buildRevisionMessages,
+  critiqueWithLLM,
+  decideAction,
+  deterministicVerdicts,
+  reviseText,
+  type CritiqueContext,
+  type Verdict,
+} from "./critic";
 import { loadModelConfig } from "../config";
 import { callStructured, streamChat, type Usage } from "../llm/gateway";
 import { assembleDraftContext, assembleOutlineContext, type StoryState } from "./assembler";
@@ -266,6 +275,61 @@ export async function generateChapter(
       },
     });
 
+    // ── Step 3：验收（先代码判定，再 LLM 判定） ──────────────────────────
+    const verdicts = await runStep<Verdict[]>({
+      runId,
+      seq: 3,
+      name: "verify",
+      emit,
+      fn: async (stepId) => {
+        const ctx: CritiqueContext = {
+          text,
+          wordCount: countWords(text),
+          characterNames: state.characters.map((c) => c.name),
+          threadTitles: state.openThreads.map((t) => t.title),
+          outline,
+        };
+
+        const codeVerdicts = deterministicVerdicts(ctx, state.constraints);
+        const llmVerdicts = await critiqueWithLLM({
+          cfg,
+          ctx,
+          constraints: state.constraints,
+          obligations: outline.obligations,
+          runId,
+          stepId,
+        });
+
+        const merged = [...codeVerdicts, ...llmVerdicts];
+        emit({ type: "verdicts", verdicts: merged });
+        return merged;
+      },
+    });
+
+    const decision = decideAction(verdicts, state.constraints);
+    emit({ type: "decision", action: decision.action, reasons: decision.reasons });
+
+    // ── Step 4：定向重写（仅在需要时，最多一次） ────────────────────────
+    if (decision.action === "rewrite") {
+      const revised = await runStep<string>({
+        runId,
+        seq: 4,
+        name: "revise",
+        emit,
+        fn: async (stepId) => {
+          const messages = buildRevisionMessages({
+            text,
+            verdicts,
+            constraints: state.constraints,
+            outline,
+          });
+          return reviseText({ cfg, messages, runId, stepId });
+        },
+      });
+      text = revised;
+      emit({ type: "revision", text });
+    }
+
     const words = countWords(text);
     upsertChapter({
       projectId: project.id,
@@ -273,8 +337,15 @@ export async function generateChapter(
       patch: { content: text, word_count: words, status: "drafted" },
     });
 
-    finishRun(runId, "done", { chapterId, idx, words });
-    emit({ type: "done", chapterId, chapterIdx: idx, words, usage: usageTotal });
+    finishRun(runId, "done", { chapterId, idx, words, decision: decision.action });
+    emit({
+      type: "done",
+      chapterId,
+      chapterIdx: idx,
+      words,
+      usage: usageTotal,
+      decision: decision.action,
+    });
 
     return { runId, chapterId, chapterIdx: idx, words };
   } catch (err) {

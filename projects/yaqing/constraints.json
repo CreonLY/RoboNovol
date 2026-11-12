@@ -109,6 +109,21 @@
       "onViolation": "block"
     },
 
+    {
+      "id": "word-range",
+      "name": "单章字数",
+      "scope": "chapter",
+      "statement": "单章正文 2000~3200 字（与 defaults 一致）",
+      "enforcement": {
+        "type": "numeric_range",
+        "field": "wordCount",
+        "min": 2000,
+        "max": 3200
+      },
+      "severity": "low",
+      "onViolation": "warn"
+    },
+
     // ── 文本级：正则，零成本 ────────────────────────────────────────
     {
       "id": "banned-words",

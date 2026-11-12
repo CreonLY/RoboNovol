@@ -105,7 +105,11 @@ export default function Home() {
   const [draft, setDraft] = useState("");
   const [logs, setLogs] = useState<LogLine[]>([]);
   const [usage, setUsage] = useState<{ prompt: number; completion: number } | null>(null);
-  const [tab, setTab] = useState<"draft" | "outline" | "context" | "log">("draft");
+  const [verdicts, setVerdicts] = useState<
+    { constraintId: string; status: "pass" | "fail" | "unclear"; why: string; evidence: string }[]
+  >([]);
+  const [decision, setDecision] = useState("");
+  const [tab, setTab] = useState<"draft" | "outline" | "verify" | "context" | "log">("draft");
   const [notice, setNotice] = useState("");
 
   const draftRef = useRef<HTMLDivElement>(null);
@@ -188,6 +192,8 @@ export default function Home() {
     setOutline(null);
     setDraft("");
     setUsage(null);
+    setVerdicts([]);
+    setDecision("");
     setLogs([]);
     setTab("draft");
     setNotice("");
@@ -282,6 +288,23 @@ export default function Home() {
         break;
       case "delta":
         setDraft((prev) => prev + String(ev.text));
+        break;
+      case "verdicts":
+        setVerdicts(
+          (ev.verdicts as { constraintId: string; status: "pass" | "fail" | "unclear"; why: string; evidence: string }[]) ?? [],
+        );
+        log(`校验完成：${(ev.verdicts as unknown[])?.length ?? 0} 条判定`);
+        break;
+      case "decision":
+        setDecision(String(ev.action));
+        log(
+          `决策 ${String(ev.action)}` +
+            ((ev.reasons as string[])?.length ? `：${(ev.reasons as string[]).join("；")}` : ""),
+        );
+        break;
+      case "revision":
+        setDraft(String(ev.text));
+        log("已按校验结果定向重写");
         break;
       case "usage":
         setUsage((prev) => {
@@ -540,6 +563,16 @@ export default function Home() {
           <section className="card">
             <h2>
               输出
+              {decision && (
+                <span
+                  className={
+                    "badge " +
+                    (decision === "accept" ? "ok" : decision === "rewrite" ? "warn" : "err")
+                  }
+                >
+                  {decision}
+                </span>
+              )}
               {contextInfo && (
                 <span className="badge">
                   {contextInfo.total} / {contextInfo.budget} tok
@@ -552,6 +585,7 @@ export default function Home() {
                 [
                   ["draft", "正文"],
                   ["outline", "章纲"],
+                  ["verify", `校验${verdicts.length ? ` ${verdicts.filter((v) => v.status !== "pass").length}/${verdicts.length}` : ""}`],
                   ["context", "上下文"],
                   ["log", "日志"],
                 ] as const
@@ -575,6 +609,38 @@ export default function Home() {
 
             {tab === "outline" && (
               <pre className="pre">{outline ? JSON.stringify(outline, null, 2) : "（待生成）"}</pre>
+            )}
+
+            {tab === "verify" && (
+              <div className="ctx">
+                {verdicts.length === 0 && <span className="muted">（待生成）</span>}
+                {verdicts.map((v) => (
+                  <div key={v.constraintId} className="ctx-row" title={v.evidence}>
+                    <span>
+                      <span
+                        style={{
+                          color:
+                            v.status === "pass"
+                              ? "var(--ok)"
+                              : v.status === "fail"
+                                ? "var(--err)"
+                                : "var(--warn)",
+                        }}
+                      >
+                        ●
+                      </span>{" "}
+                      {v.constraintId}
+                    </span>
+                    <span className="muted">{v.status}</span>
+                    <span className="muted" style={{ fontSize: 11 }}>
+                      {v.why}
+                    </span>
+                  </div>
+                ))}
+                <p className="hint" style={{ marginTop: 8 }}>
+                  ● 绿=通过　黄=拿不准（需人工看一眼）　红=不通过
+                </p>
+              </div>
             )}
 
             {tab === "context" && (
