@@ -1,22 +1,39 @@
 import { z } from "zod";
+import type { Constraint, ProjectManifest } from "../project/manifest";
 
 /**
  * 章纲契约。
  *
- * 这一份是"给机器校验的契约"；SKILL.md 里那份 JSON 是"给模型读的契约"。
- * 两者必须同步——真实项目里通常由 zod 反推 JSON Schema 再注入 prompt，
- * 这里保持手写双份，是为了让差异显式可见（也是 Eval 要盯的地方）。
+ * 与早期版本的差别：不再有 costTier / costBeat / costDelta / costSource / ruleBreaks 这些
+ * **领域字段**。改成通用的 `obligations[]`——一条约束一条记录，N 条也不改契约。
  *
- * 设计要点：
- *   1. 凡是"必须发生"的事，都要成为**字段**，不能只写在散文约束里。
- *      散文里的约束没有兑现位，模型会用叙事逻辑把它合理化解掉。
- *   2. 凡是"强弱/量级"的判断，都要成为**跨字段的确定性校验**。
- *      只写"代价更重"，模型会给出和基准一样重的代价——因为它没有可比基准。
- *   3. 凡是"该不该做某件事"的判断，都是**作者决策**，不能交给模型。
- *      只加惩罚不加许可，模型会选最省事的合规路径（干脆不做），剧情随之消失。
+ * 教训（真实踩过的）：
+ *   1. 按"内容"刻槽，每加一种约束就得加一组字段，框架会被各书私货塞满。
+ *   2. 只加惩罚不加许可，模型会选最省事的合规路径——干脆不破戒，剧情随之消失。
+ *   3. 判据不能让生成者看见，否则它开始"应试作文"。
  */
 
-export type RuleBreakPolicy = "auto" | "forbid" | "require";
+/** 作者给本章的约束意图。是作者决策，不是模型决策。 */
+export const ChapterIntentSchema = z.object({
+  mode: z.enum(["auto", "none", "must"]).default("auto"),
+  constraintIds: z.array(z.string()).default([]),
+});
+export type ChapterIntent = z.infer<typeof ChapterIntentSchema>;
+
+export const ObligationSchema = z.object({
+  /** 引用 constraints.json 里的 id */
+  constraintId: z.string().min(1),
+  /** honor = 本章遵守（付守规代价）；breach = 本章违反（付违约代价） */
+  mode: z.enum(["honor", "breach"]),
+  /** 本章怎么落地，写到画面级 */
+  plan: z.string().min(8),
+  /** 读者能验证的证据（画面，不是解释） */
+  evidence: z.string().min(4),
+  /** 仅当 mode=breach 且该约束有 cost 时必填：比守规代价重在哪一维 */
+  escalation: z.string().default(""),
+});
+
+export type Obligation = z.infer<typeof ObligationSchema>;
 
 const OutlineObject = z.object({
   title: z.string().min(2).max(30),
@@ -27,135 +44,111 @@ const OutlineObject = z.object({
   threadsToPayoff: z.array(z.string().min(2)).default([]),
   emotion: z.string().min(2).default(""),
   hook: z.string().min(2),
-  targetWords: z.number().int().min(500).max(6000).default(2600),
+  targetWords: z.number().int(),
 
   /**
-   * 本章必须兑现的代价，具体到"写成什么样"。
-   * 单独成字段而不是塞进 beats，是为了在正文阶段能作为硬性要求单独列出，
-   * 避免它被当成"可选的一拍"而被跳过。
+   * 通用的义务槽。
+   * 允许为空：过渡章、人物深化章、第四面墙互动章不该被强制塞义务，
+   * 否则整本书会退化成"每章都必须出大事"的流水线。
    */
-  costBeat: z.string().min(6),
-
-  /** 代价等级。与 ruleBreaks 构成跨字段校验。 */
-  costTier: z.enum(["baseline", "escalated"]),
-
-  /** 相对「基准代价」重在哪里。baseline 时可留空。 */
-  costDelta: z.string().default(""),
-
-  /** 本章计划破的戒，以及必须在同一场景内兑现的反噬。空数组 = 不破戒。 */
-  ruleBreaks: z
-    .array(
-      z.object({
-        rule: z.string().min(2),
-        consequence: z.string().min(6),
-      }),
-    )
-    .default([]),
-
-  /**
-   * 本章代价依据的世界规则名。
-   * 存在的意义：防止模型"发明"代价——包括把没破的那条规则的惩罚挪用过来。
-   * 规则表是权威，代价只能从表里取，不能临场创作。
-   */
-  costSource: z.string().default(""),
+  obligations: z.array(ObligationSchema).default([]),
 
   assumptions: z.array(z.string()).default([]),
 });
 
+export type ChapterOutline = z.infer<typeof OutlineObject>;
+
 /**
- * 按"破戒策略"构建校验器。
+ * 按"本章意图 + 项目法条"构建校验器。
  *
- * policy 由作者给，不由模型猜：
- *   forbid  —— 本章不得破戒（ruleBreaks 必须为空）
- *   require —— 本章必须破戒（ruleBreaks 不得为空，逼模型不要回避冲突）
- *   auto    —— 由模型判断（默认）
+ * 为什么校验要拿到 manifest：约束是数据，不是代码。
+ * 只有拿到 manifest，才能判断"这条约束是否存在""它有没有 cost facet"——
+ * 也就才能把原来那几个 cost 专用字段的校验，换成对所有约束通用的校验。
  */
-export const buildChapterOutlineSchema = (
-  policy: RuleBreakPolicy = "auto",
-  ruleNames: string[] = [],
-) =>
+export const buildChapterOutlineSchema = (args: {
+  intent: ChapterIntent;
+  manifest: ProjectManifest;
+}) =>
   OutlineObject.superRefine((val, ctx) => {
-    // 破戒 + 反噬至少要占两拍，否则必然被压成一句带过
-    if (val.ruleBreaks.length > 0 && val.beats.length < 5) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["beats"],
-        message: "声明了 ruleBreaks 时，beats 至少 5 拍，需为「破戒」与「反噬」各留一拍",
-      });
-    }
+    const { intent, manifest } = args;
+    const byId = new Map<string, Constraint>(manifest.constraints.map((c) => [c.id, c]));
 
-    // 代价不能是空话
-    if (/^无|^没有|^不适用|^n\/a/i.test(val.costBeat.trim())) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["costBeat"],
-        message: "costBeat 不能声明为「无」。代价可以很小，但必须能被写出来",
-      });
-    }
-
-    // 跨字段校验一：破戒必须升级代价等级
-    if (val.ruleBreaks.length > 0 && val.costTier !== "escalated") {
-      ctx.addIssue({
-        code: "custom",
-        path: ["costTier"],
-        message: "本章声明了 ruleBreaks，costTier 必须是 escalated——破戒的代价必须高于常规",
-      });
-    }
-
-    // 跨字段校验二：升级必须说清"重在哪一维"
-    if (val.costTier === "escalated" && val.costDelta.trim().length < 8) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["costDelta"],
-        message:
-          "costTier 为 escalated 时，costDelta 必须写清升级维度（持续时间 / 不可逆后果 / 波及他人），不能留空",
-      });
-    }
-
-    // 跨字段校验三：没破戒就不能虚报升级代价
-    if (val.ruleBreaks.length === 0 && val.costTier === "escalated") {
-      ctx.addIssue({
-        code: "custom",
-        path: ["costTier"],
-        message: "未声明 ruleBreaks 却标了 escalated——无破戒时只能付基准代价",
-      });
-    }
-
-    // 作者指令：本章必须破戒
-    if (policy === "require" && val.ruleBreaks.length === 0) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["ruleBreaks"],
-        message:
-          "作者指定本章必须破戒，但 ruleBreaks 为空。不允许通过回避破戒来规避代价——那是偏离章纲，不是合规",
-      });
-    }
-
-    // 作者指令：本章不得破戒
-    if (policy === "forbid" && val.ruleBreaks.length > 0) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["ruleBreaks"],
-        message: "作者指定本章不得破戒，请把破戒情节留到后续章节",
-      });
-    }
-
-    // 代价必须来自已定义的世界规则：不许发明，也不许挪用别条规则的惩罚
-    if (val.ruleBreaks.length > 0 && ruleNames.length > 0) {
-      const source = val.costSource.trim();
-      if (!ruleNames.includes(source)) {
+    // 1) id 不得重复
+    const seen = new Set<string>();
+    for (const o of val.obligations) {
+      if (seen.has(o.constraintId)) {
         ctx.addIssue({
           code: "custom",
-          path: ["costSource"],
+          path: ["obligations"],
+          message: `约束 ${o.constraintId} 重复出现，一条约束只能有一条义务`,
+        });
+      }
+      seen.add(o.constraintId);
+    }
+
+    // 2) 不得发明约束
+    for (const o of val.obligations) {
+      if (!byId.has(o.constraintId)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["obligations"],
           message:
-            `costSource 必须是已定义的世界规则之一（${ruleNames.join(" / ")}），当前是「${source}」。` +
-            "禁止发明新的惩罚，也禁止把没有被破的规则的惩罚挪用过来——" +
-            "例如破了「不问死者是谁」，却罚「失聪半日」（那是「止响之限」的惩罚）",
+            `约束 ${o.constraintId} 不存在。只能用 constraints.json 里已定义的 id：` +
+            manifest.constraints.map((c) => c.id).join(" / "),
         });
       }
     }
+
+    // 3) 违反有代价的约束，必须写清升级维度
+    for (const o of val.obligations) {
+      const c = byId.get(o.constraintId);
+      if (!c) continue;
+      if (o.mode === "breach" && c.cost && o.escalation.trim().length < 8) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["obligations"],
+          message:
+            `违反「${c.name}」时 escalation 必填，且要写清比守规代价重在哪一维` +
+            "（持续时间更长 / 不可逆后果 / 波及他人）",
+        });
+      }
+    }
+
+    // 4) 作者意图：本章不得违反任何约束
+    if (intent.mode === "none") {
+      const breach = val.obligations.filter((o) => o.mode === "breach");
+      if (breach.length > 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["obligations"],
+          message: `作者指定本章不得违反任何约束，但 ${breach.map((b) => b.constraintId).join("、")} 被标为 breach`,
+        });
+      }
+    }
+
+    // 5) 作者意图：本章必须违反指定约束
+    if (intent.mode === "must") {
+      for (const id of intent.constraintIds) {
+        const hit = val.obligations.find((o) => o.constraintId === id);
+        if (!hit || hit.mode !== "breach") {
+          ctx.addIssue({
+            code: "custom",
+            path: ["obligations"],
+            message:
+              `作者指定本章必须违反「${id}」，但 obligations 里没有对应的 breach 记录。` +
+              "不允许通过回避冲突来规避代价——那是偏离章纲，不是合规",
+          });
+        }
+      }
+    }
+
+    // 6) 字数落在本项目设定的区间内
+    const { min, max } = manifest.defaults.targetWords;
+    if (val.targetWords < min || val.targetWords > max) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["targetWords"],
+        message: `targetWords 必须在 ${min}~${max} 之间（见 constraints.json 的 defaults）`,
+      });
+    }
   });
-
-export const ChapterOutlineSchema = buildChapterOutlineSchema("auto");
-
-export type ChapterOutline = z.infer<typeof OutlineObject>;

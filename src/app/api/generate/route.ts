@@ -9,7 +9,13 @@ const BodySchema = z
     chapterIdx: z.number().int().min(1).max(9999).optional(),
     brief: z.string().max(2000).optional(),
     tokenBudget: z.number().int().min(2000).max(64000).optional(),
-    ruleBreakPolicy: z.enum(["auto", "forbid", "require"]).optional(),
+    intent: z
+      .object({
+        mode: z.enum(["auto", "none", "must"]).optional(),
+        constraintIds: z.array(z.string()).max(20).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 

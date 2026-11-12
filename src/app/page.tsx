@@ -94,7 +94,8 @@ export default function Home() {
 
   const [brief, setBrief] = useState("");
   const [chapterIdx, setChapterIdx] = useState(1);
-  const [policy, setPolicy] = useState<"auto" | "forbid" | "require">("auto");
+  const [policy, setPolicy] = useState<"auto" | "none" | "must">("auto");
+  const [intentIds, setIntentIds] = useState("");
 
   const [running, setRunning] = useState(false);
   const [steps, setSteps] = useState<StepView[]>([]);
@@ -195,7 +196,20 @@ export default function Home() {
       const res = await fetch("/api/generate", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ chapterIdx, brief, ruleBreakPolicy: policy }),
+        body: JSON.stringify({
+          chapterIdx,
+          brief,
+          intent: {
+            mode: policy,
+            constraintIds:
+              policy === "must"
+                ? intentIds
+                    .split(/[,，\s]+/)
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                : [],
+          },
+        }),
       });
 
       if (!res.ok || !res.body) {
@@ -472,18 +486,27 @@ export default function Home() {
                 />
               </div>
               <div className="field" style={{ width: 168, marginBottom: 0 }}>
-                <label>破戒策略（作者决定）</label>
+                <label>本章约束意图</label>
                 <select
                   value={policy}
-                  onChange={(e) =>
-                    setPolicy(e.target.value as "auto" | "forbid" | "require")
-                  }
+                  onChange={(e) => setPolicy(e.target.value as "auto" | "none" | "must")}
                 >
                   <option value="auto">auto · 模型判断</option>
-                  <option value="require">require · 必须破戒</option>
-                  <option value="forbid">forbid · 禁止破戒</option>
+                  <option value="must">must · 必须触发</option>
+                  <option value="none">none · 不得违反</option>
                 </select>
               </div>
+              {policy === "must" && (
+                <div className="field" style={{ width: 180, marginBottom: 0 }}>
+                  <label>约束 id（逗号分隔）</label>
+                  <input
+                    className="mono"
+                    placeholder="vow-1"
+                    value={intentIds}
+                    onChange={(e) => setIntentIds(e.target.value)}
+                  />
+                </div>
+              )}
               <button
                 className="btn primary"
                 style={{ alignSelf: "flex-end" }}

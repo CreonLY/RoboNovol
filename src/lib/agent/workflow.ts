@@ -11,7 +11,12 @@ import { activeConstraints, loadManifest } from "../project/manifest";
 import { loadModelConfig } from "../config";
 import { callStructured, streamChat, type Usage } from "../llm/gateway";
 import { assembleDraftContext, assembleOutlineContext, type StoryState } from "./assembler";
-import { buildChapterOutlineSchema, type ChapterOutline, type RuleBreakPolicy } from "./schemas";
+import {
+  ChapterIntentSchema,
+  buildChapterOutlineSchema,
+  type ChapterIntent,
+  type ChapterOutline,
+} from "./schemas";
 import { finishRun, runStep, startRun, type Emit } from "./loop";
 
 /**
@@ -30,8 +35,8 @@ export type GenerateChapterInput = {
   chapterIdx?: number;
   brief?: string;
   tokenBudget?: number;
-  /** 破戒策略由作者决定，不交给模型。见 schemas.ts 的 RuleBreakPolicy。 */
-  ruleBreakPolicy?: RuleBreakPolicy;
+  /** 本章约束意图由作者决定，不交给模型。见 schemas.ts 的 ChapterIntent。 */
+  intent?: Partial<ChapterIntent>;
 };
 
 export type GenerateChapterResult = {
@@ -172,12 +177,13 @@ export async function generateChapter(
   const project = getOrCreateDefaultProject();
   const idx = input.chapterIdx ?? nextChapterIdx(project.id);
   const budget = input.tokenBudget ?? 12_000;
-  const policy: RuleBreakPolicy = input.ruleBreakPolicy ?? "auto";
+  const intent = ChapterIntentSchema.parse(input.intent ?? {});
+  const manifest = loadManifest();
 
   const runId = startRun(project.id, "generate-chapter", {
     idx,
     brief: input.brief ?? "",
-    ruleBreakPolicy: policy,
+    intent,
   });
   emit({ type: "run", runId, chapterIdx: idx });
 
@@ -193,7 +199,7 @@ export async function generateChapter(
       name: "outline",
       emit,
       fn: async (stepId) => {
-        const ctx = assembleOutlineContext(state, input.brief ?? "", budget, policy);
+        const ctx = assembleOutlineContext(state, input.brief ?? "", budget, intent);
         emit({
           type: "context",
           step: "outline",
@@ -204,10 +210,7 @@ export async function generateChapter(
         const res = await callStructured({
           cfg,
           messages: ctx.messages,
-          schema: buildChapterOutlineSchema(
-            policy,
-            state.constraints.map((c) => c.name),
-          ),
+          schema: buildChapterOutlineSchema({ intent, manifest }),
           runId,
           stepId,
         });

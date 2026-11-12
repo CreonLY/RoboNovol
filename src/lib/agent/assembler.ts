@@ -2,7 +2,7 @@ import type { ChatMessage } from "../llm/gateway";
 import { estimateTokens } from "../llm/gateway";
 import type { CharacterRow, ProjectRow, ThreadRow } from "../db";
 import type { Constraint } from "../project/manifest";
-import type { ChapterOutline, RuleBreakPolicy } from "./schemas";
+import type { ChapterIntent, ChapterOutline } from "./schemas";
 import { loadConstitution, loadDraftSkill, loadOutlineSkill } from "./prompts";
 
 /**
@@ -206,53 +206,55 @@ function build(
 /**
  * 正文阶段的硬性要求。
  *
- * 代价的量纲不能交给模型估：只写"代价更重"，它会给出一份和基准等价的代价，
- * 并且自认为合规。所以这里必须给出**可比基准**和**升级的判定维度**，
- * 让"更重"变成一个可被检查的命题，而不是形容词。
+ * 现在由 `obligations[]` 驱动，而不是 cost 专用字段：
+ *   honor  → 写清守规代价
+ *   breach → 写清违约代价 + 升级维度，且不得挪用别的约束的惩罚
+ * obligations 为空（过渡章）时，仍然要求不得无代价越界。
  */
 function buildHardRequirements(state: StoryState, outline: ChapterOutline): string {
-  const baseline = state.constraints
-    .filter((c) => c.cost?.baseline?.trim())
-    .map((c) => `「${c.name}」${c.cost?.baseline}`)
-    .join("\n");
+  const byId = new Map(state.constraints.map((c) => [c.id, c]));
 
-  const costBlock =
-    outline.costTier === "escalated"
-      ? [
-          "【代价等级：破戒级（escalated）】",
-          baseline ? `- 基准代价（必须照付，不是替代）：\n${baseline}` : "- 基准代价：见【世界硬规则】",
-          `- 本章升级增量：${outline.costDelta}`,
-          "- 读者必须能明确判断：这一次比常规更重。至少满足并写出一项：",
-          "  a) 持续时间显著长于基准；",
-          "  b) 多出一个不可逆后果（基准会消退，这个不会）；",
-          "  c) 波及他人，不只是他自己扛。",
-          "- 禁止：把基准代价原样复述一遍，就当作「更重」。",
-        ].join("\n")
-      : [
-          "【代价等级：常规（baseline）】",
-          baseline ? `- 基准代价：\n${baseline}` : "- 基准代价：见【世界硬规则】",
-          "- 必须写出完整的持续时长与体感，不许一句带过；但不得擅自升级。",
-        ].join("\n");
+  const blocks = outline.obligations.map((o) => {
+    const c = byId.get(o.constraintId);
+    const name = c?.name ?? o.constraintId;
+    const lines = [`【${o.mode === "breach" ? "违约" : "守规"}】${name}（${o.constraintId}）`];
+    lines.push(`- 落地方式：${o.plan}`);
+    lines.push(`- 读者可见的证据：${o.evidence}`);
+    if (c?.cost) {
+      if (o.mode === "breach") {
+        if (c.cost.baseline) lines.push(`- 守规代价（必须照付，不是替代）：${c.cost.baseline}`);
+        lines.push(`- 违约代价：${c.cost.violation}`);
+        lines.push(`- 升级维度：${o.escalation}`);
+        lines.push("- 读者必须能明确比较出：这次比守规代价重。禁止把守规代价复述一遍当作「更重」");
+      } else {
+        if (c.cost.baseline) lines.push(`- 守规代价：${c.cost.baseline}`);
+        lines.push("- 写出完整的持续时长与体感，不许一句带过；但不得擅自升级");
+      }
+      lines.push("- 代价只能取自本条已定义的文字，不得新增惩罚，也不得挪用其他约束的惩罚");
+    }
+    return lines.join("\n");
+  });
+
+  const obligationsBlock = blocks.length
+    ? blocks.join("\n\n")
+    : [
+        "【本章无约束义务（过渡章）】",
+        "本章可以是人物深化、氛围、或第四面墙互动，不强制推进任何约束。",
+        "但：不得违反任何约束；一旦违反，必须按 constraints.json 里的违约代价当场兑现。",
+      ].join("\n");
 
   return [
     `- 目标字数：约 ${outline.targetWords} 字`,
     "",
-    "【必须兑现的代价】不可省略、不可后移、不可用一句话带过：",
-    outline.costBeat,
+    "【本章义务】不可省略、不可后移、不可用一句话带过：",
     "",
-    costBlock,
+    obligationsBlock,
     "",
     "【代价的写法】必须包含一个只有这场死法、这个人才成立的细节。",
     "禁止通用痛苦模板：跪倒、咬紧牙关、冷汗、指节发白、喉咙发腥。",
     "写不出这种细节，说明代价还没想清楚，应回章纲阶段重想。",
     "",
-    "【破戒与反噬】" +
-      (outline.ruleBreaks.length === 0
-        ? "本章不破戒。若正文中让角色违反任何戒律或世界规则，必须当场写出反噬，不允许无代价越界。"
-        : "本章破戒，破戒与反噬必须在同一场景内完成：\n" +
-          outline.ruleBreaks.map((b) => `- 破「${b.rule}」→ 反噬：${b.consequence}`).join("\n")),
-    "",
-    "【写作顺序】beats 依次落地 → 兑现代价 → 最后才落章末钩子：" + outline.hook,
+    "【写作顺序】beats 依次落地 → 兑现义务与代价 → 最后才落章末钩子：" + outline.hook,
     "",
     "【禁止】不允许把戒律解释成「情有可原」或「其实可以不遵守」；" +
       "不允许用叙事逻辑为规则开脱。规则若被违反，代价必须落到纸面上。",
@@ -261,21 +263,20 @@ function buildHardRequirements(state: StoryState, outline: ChapterOutline): stri
 }
 
 /**
- * 破戒策略：这是**作者决策**，不是模型决策。
+ * 章节约束意图：这是**作者决策**，不是模型决策。
  *
- * 为什么必须有这个开关：一旦"破戒"被标成 escalated + 至少 5 拍，
- * 模型的最优解就变成"干脆不破戒"——省事、零风险、还能通过校验。
+ * 为什么必须有这个开关：一旦"违反约束"要付升级代价，
+ * 模型的最优解就变成"干脆不违反"——省事、零风险、还能通过校验。
  * 剧情里的关键冲突会因此被悄悄抹掉。惩罚之外必须给出许可。
  */
-const POLICY_TEXT: Record<RuleBreakPolicy, string> = {
-  require:
-    "【本章破戒策略：必须破戒】本章必须让至少一个角色违反【世界硬规则】中的戒律，并当场写出反噬。" +
-    "不要因为代价高就回避——回避破戒等于偏离章纲，是最严重的失败。",
-  forbid:
-    "【本章破戒策略：禁止破戒】本章任何角色都不得违反戒律。把越界情节留给后续章节。",
+const INTENT_TEXT: Record<ChapterIntent["mode"], string> = {
+  must:
+    "【本章约束意图：必须触发】本章必须违反作者指定的约束，并当场兑现违约代价。" +
+    "不要因为代价高就回避——回避冲突等于偏离章纲，是最严重的失败。",
+  none: "【本章约束意图：不得违反】本章任何角色都不得违反约束。把越界情节留给后续章节。",
   auto:
-    "【本章破戒策略：自行判断】只有情节确实需要时才破戒；但不要为了逃避代价而削弱冲突、" +
-    "更不要把该发生的破戒改写成一个更安全的替代情节。",
+    "【本章约束意图：自行判断】只有情节确实需要时才违反约束；但不要为了逃避代价而削弱冲突、" +
+    "更不要把该发生的越界改写成一个更安全的替代情节。",
 };
 
 /** 章纲阶段：需要"看得到全局"，所以带全部未回收线索和前文结尾。 */
@@ -283,7 +284,7 @@ export function assembleOutlineContext(
   state: StoryState,
   brief: string,
   budget = DEFAULT_TOKEN_BUDGET,
-  policy: RuleBreakPolicy = "auto",
+  intent: ChapterIntent = { mode: "auto", constraintIds: [] },
 ): Assembled {
   const sections: Sec[] = [
     {
@@ -326,8 +327,16 @@ export function assembleOutlineContext(
         `即将撰写：第 ${state.nextIdx} 章`,
         brief.trim() ? `作者要求：${brief.trim()}` : "作者未提出额外要求，按已有线索自然推进。",
         "",
-        POLICY_TEXT[policy],
-      ].join("\n"),
+        INTENT_TEXT[intent.mode],
+        intent.mode === "must" && intent.constraintIds.length > 0
+          ? `必须违反的约束：${intent.constraintIds.join("、")}`
+          : "",
+        "",
+        "【obligations 填写要求】本章要遵守或违反哪些约束，逐条写进 obligations。" +
+          "过渡章、人物深化章、第四面墙互动章可以是空数组——但要在 assumptions 里说明为什么本章不推进任何约束。",
+      ]
+        .filter(Boolean)
+        .join("\n"),
     },
   ];
 
