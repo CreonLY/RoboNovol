@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { generateChapter } from "@/lib/agent/workflow";
+import type { AgentEvent } from "@/lib/agent/events";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -54,7 +55,7 @@ export async function POST(req: Request) {
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
-      const send = (event: unknown) => {
+      const send = (event: AgentEvent) => {
         if (closed) return;
         try {
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));

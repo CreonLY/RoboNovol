@@ -5,9 +5,14 @@ import {
   nowIso,
   type CharacterRow,
   type ChapterRow,
+  type ProjectRow,
   type ThreadRow,
 } from "../db";
-import { activeConstraints, loadManifest } from "../project/manifest";
+import {
+  activeConstraints,
+  loadManifest,
+  type ProjectManifest,
+} from "../project/manifest";
 import {
   buildRevisionMessages,
   critiqueWithLLM,
@@ -17,7 +22,7 @@ import {
   type CritiqueContext,
   type Verdict,
 } from "./critic";
-import { loadModelConfig } from "../config";
+import { loadModelConfig, type ModelConfig } from "../config";
 import { callStructured, streamChat, type Usage } from "../llm/gateway";
 import { assembleDraftContext, assembleOutlineContext, type StoryState } from "./assembler";
 import {
@@ -26,19 +31,27 @@ import {
   type ChapterIntent,
   type ChapterOutline,
 } from "./schemas";
-import { finishRun, runStep, startRun, type Emit } from "./loop";
+import { finishRun, runStep, startRun } from "./loop";
+import type { Emit } from "./events";
 
 /**
  * Workflow 层 = Service 层的 SOP。
  *
- * 一次"生成一章"被拆成两个 step：
+ * 一次"生成一章"被拆成四个 step：
  *   1. outline：结构化输出（JSON 契约 + 校验 + 自修复）
- *   2. draft  ：流式输出（长文本，边生成边落盘）
+ *   2. draft  ：流式输出，**增量落盘**（崩溃能捞回半章）
+ *   3. verify ：先代码判定，再 LLM 判定
+ *   4. revise ：仅在需要时，最多一次
  *
- * 为什么不在一个 step 里做完：
- *   两个步骤的失败语义完全不同。章纲错了可以重生成，正文写到一半断了要保留。
- *   拆开之后，重试粒度、落盘粒度、计费统计粒度才对得上。
+ * 为什么必须拆：四个阶段的失败语义完全不同——章纲错了可以重生成，
+ * 正文写到一半断了要保留，验收失败要定向重写。拆开之后重试粒度才对得上。
+ *
+ * 为什么每一步都落盘：`steps` 不是日志，是可续跑的状态机。
+ * resumeRun() 靠它算出"从哪一步接着跑"。
  */
+
+const FLUSH_CHARS = 400;
+const FLUSH_MS = 2_000;
 
 export type GenerateChapterInput = {
   chapterIdx?: number;
@@ -58,6 +71,16 @@ export type GenerateChapterResult = {
 function countWords(text: string): number {
   // 中文场景下，"去掉空白后的字符数"比空格分词更接近读者的字数直觉
   return text.replace(/\s/g, "").length;
+}
+
+function parseOutline(raw: string | undefined): ChapterOutline | undefined {
+  if (!raw || raw === "{}") return undefined;
+  try {
+    const parsed = JSON.parse(raw) as ChapterOutline;
+    return parsed?.title ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function loadStoryState(projectId: string, nextIdx: number): StoryState {
@@ -151,8 +174,8 @@ function upsertChapter(args: {
 /**
  * 章纲 → 线索表。纯确定性写入。
  *
- * 这一步是整个系统"不丢伏笔"的根据地：模型只在章纲里声明"我要埋什么、收什么"，
- * 真正的记账由代码完成。模型永远没有权限直接改线索状态。
+ * 模型只在章纲里声明"我要埋什么、收什么"，真正的记账由代码完成。
+ * 模型永远没有权限直接改线索状态。
  */
 function applyThreads(projectId: string, idx: number, outline: ChapterOutline): void {
   const db = getDb();
@@ -178,6 +201,284 @@ function applyThreads(projectId: string, idx: number, outline: ChapterOutline): 
   }
 }
 
+function stepDone(runId: string, name: string): boolean {
+  const row = getDb()
+    .prepare(
+      `SELECT 1 AS ok FROM steps WHERE run_id = ? AND name = ? AND status = 'done' LIMIT 1`,
+    )
+    .get(runId, name) as { ok: number } | undefined;
+  return Boolean(row);
+}
+
+/**
+ * 用调用账本求和，而不是在内存里累加。
+ *
+ * 原因：续跑时会跳过前面的 step，内存里的累加器归零，报出来的 token 就是错的
+ * （真实踩到过：resume 之后 usage 报 0）。
+ * `llm_calls` 本来就是唯一真相，直接查它最可靠，也覆盖 critic / revise 的调用。
+ */
+function sumUsage(runId: string): Usage {
+  const row = getDb()
+    .prepare(
+      `SELECT COALESCE(SUM(prompt_tokens), 0) AS p, COALESCE(SUM(completion_tokens), 0) AS c
+       FROM llm_calls WHERE run_id = ? AND status = 'ok'`,
+    )
+    .get(runId) as { p: number; c: number } | undefined;
+  return {
+    promptTokens: Number(row?.p ?? 0),
+    completionTokens: Number(row?.c ?? 0),
+  };
+}
+
+function storedVerdicts(runId: string): Verdict[] {  const row = getDb()
+    .prepare(
+      `SELECT output FROM steps WHERE run_id = ? AND name = 'verify' AND status = 'done'
+       ORDER BY seq DESC, started_at DESC LIMIT 1`,
+    )
+    .get(runId) as { output: string } | undefined;
+  if (!row) return [];
+  try {
+    const parsed: unknown = JSON.parse(row.output);
+    return Array.isArray(parsed) ? (parsed as Verdict[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 续跑起点：从哪个 step 开始重做。 */
+type ResumePoint = {
+  startAt: 1 | 2 | 3 | 4;
+  outline?: ChapterOutline;
+  text: string;
+  chapterId: string;
+};
+
+type PipelineArgs = {
+  runId: string;
+  cfg: ModelConfig;
+  manifest: ProjectManifest;
+  project: ProjectRow;
+  idx: number;
+  brief: string;
+  intent: ChapterIntent;
+  budget: number;
+  emit: Emit;
+  resume: ResumePoint;
+};
+
+async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
+  const { runId, cfg, manifest, project, idx, brief, intent, budget, emit, resume } = args;
+  const state = loadStoryState(project.id, idx);
+
+  let chapterId = resume.chapterId;
+  let outline = resume.outline;
+  let text = resume.text;
+  let usageTotal: Usage = { promptTokens: 0, completionTokens: 0 };
+
+  try {
+    // ── Step 1：章纲（结构化输出 + 契约校验） ────────────────────────────
+    if (!outline) {
+      const produced = await runStep<ChapterOutline>({
+        runId,
+        seq: 1,
+        name: "outline",
+        emit,
+        fn: async (stepId) => {
+          const ctx = assembleOutlineContext(state, brief, budget, intent);
+          emit({
+            type: "context",
+            step: "outline",
+            sections: ctx.sections,
+            totalTokens: ctx.totalTokens,
+            budget: ctx.budget,
+          });
+          const res = await callStructured({
+            cfg,
+            messages: ctx.messages,
+            schema: buildChapterOutlineSchema({ intent, manifest }),
+            runId,
+            stepId,
+          });
+          usageTotal = {
+            promptTokens: usageTotal.promptTokens + res.usage.promptTokens,
+            completionTokens: usageTotal.completionTokens + res.usage.completionTokens,
+          };
+          return res.data;
+        },
+      });
+
+      outline = produced;
+      chapterId = upsertChapter({
+        projectId: project.id,
+        idx,
+        patch: {
+          title: produced.title,
+          outline: JSON.stringify(produced),
+          status: "outlined",
+        },
+      });
+      applyThreads(project.id, idx, produced);
+      emit({ type: "outline", data: produced, chapterId });
+    }
+    const ol = outline;
+
+    // ── Step 2：正文（流式 + 增量落盘） ─────────────────────────────────
+    if (resume.startAt <= 2) {
+      text = "";
+      let lastFlushed = 0;
+      let lastFlushAt = Date.now();
+
+      const flush = (status: "streaming" | "drafted") => {
+        upsertChapter({
+          projectId: project.id,
+          idx,
+          patch: {
+            title: ol.title,
+            content: text,
+            word_count: countWords(text),
+            status,
+          },
+        });
+      };
+
+      await runStep<void>({
+        runId,
+        seq: 2,
+        name: "draft",
+        emit,
+        fn: async (stepId) => {
+          const ctx = assembleDraftContext(state, ol, budget);
+          emit({
+            type: "context",
+            step: "draft",
+            sections: ctx.sections,
+            totalTokens: ctx.totalTokens,
+            budget: ctx.budget,
+          });
+
+          for await (const ev of streamChat(cfg, ctx.messages, { runId, stepId })) {
+            if (ev.type === "delta") {
+              text += ev.text;
+              emit({ type: "delta", text: ev.text });
+
+              // 双阈值：字数够多或时间够久就落一次，避免小模型频繁写盘
+              const due =
+                text.length - lastFlushed >= FLUSH_CHARS ||
+                Date.now() - lastFlushAt >= FLUSH_MS;
+              if (due) {
+                flush("streaming");
+                lastFlushed = text.length;
+                lastFlushAt = Date.now();
+                emit({ type: "checkpoint", chapterId, chars: text.length });
+              }
+            } else {
+              usageTotal = {
+                promptTokens: usageTotal.promptTokens + ev.usage.promptTokens,
+                completionTokens: usageTotal.completionTokens + ev.usage.completionTokens,
+              };
+              emit({ type: "usage", usage: ev.usage });
+            }
+          }
+
+          // 正文生成完毕立刻落盘并标记 drafted：即使后面验收崩了，正文不会丢
+          flush("drafted");
+          emit({ type: "checkpoint", chapterId, chars: text.length });
+        },
+      });
+    }
+
+    // ── Step 3：验收（先代码判定，再 LLM 判定） ──────────────────────────
+    let verdicts: Verdict[];
+    if (resume.startAt <= 3) {
+      verdicts = await runStep<Verdict[]>({
+        runId,
+        seq: 3,
+        name: "verify",
+        emit,
+        fn: async (stepId) => {
+          const ctx: CritiqueContext = {
+            text,
+            wordCount: countWords(text),
+            characterNames: state.characters.map((c) => c.name),
+            threadTitles: state.openThreads.map((t) => t.title),
+            outline: ol,
+          };
+
+          const codeVerdicts = deterministicVerdicts(ctx, state.constraints);
+          const llmVerdicts = await critiqueWithLLM({
+            cfg,
+            ctx,
+            constraints: state.constraints,
+            obligations: ol.obligations,
+            runId,
+            stepId,
+          });
+
+          const merged = [...codeVerdicts, ...llmVerdicts];
+          emit({ type: "verdicts", verdicts: merged });
+          return merged;
+        },
+      });
+    } else {
+      verdicts = storedVerdicts(runId);
+      if (verdicts.length) emit({ type: "verdicts", verdicts });
+    }
+
+    const decision = decideAction(verdicts, state.constraints);
+    emit({ type: "decision", action: decision.action, reasons: decision.reasons });
+
+    // ── Step 4：定向重写（仅在需要时，最多一次） ────────────────────────
+    // 注意：只有在"没有重做过正文"的前提下，旧的 revise 结果才作数。
+    // 重做了 draft 就必须重新判定是否能沿用旧修订。
+    const priorReviseUsable = resume.startAt >= 3 && stepDone(runId, "revise");
+    if (decision.action === "rewrite" && !priorReviseUsable) {
+      const revised = await runStep<string>({
+        runId,
+        seq: 4,
+        name: "revise",
+        emit,
+        fn: async (stepId) => {
+          const messages = buildRevisionMessages({
+            text,
+            verdicts,
+            constraints: state.constraints,
+            outline: ol,
+          });
+          return reviseText({ cfg, messages, runId, stepId });
+        },
+      });
+      text = revised;
+      emit({ type: "revision", text });
+    }
+
+    const words = countWords(text);
+    upsertChapter({
+      projectId: project.id,
+      idx,
+      patch: { content: text, word_count: words, status: "drafted" },
+    });
+
+    // 以账本为准：覆盖本次 run 的全部调用，包括 critic 与 revise，也包括续跑前已发生的调用
+    const finalUsage = sumUsage(runId);
+
+    finishRun(runId, "done", { chapterId, idx, words, decision: decision.action, usage: finalUsage });
+    emit({
+      type: "done",
+      chapterId,
+      chapterIdx: idx,
+      words,
+      usage: finalUsage,
+      decision: decision.action,
+    });
+
+    return { runId, chapterId, chapterIdx: idx, words };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    finishRun(runId, "failed", { chapterId, idx, usage: sumUsage(runId) }, message);
+    throw err;
+  }
+}
+
 export async function generateChapter(
   input: GenerateChapterInput,
   emit: Emit,
@@ -196,161 +497,98 @@ export async function generateChapter(
   });
   emit({ type: "run", runId, chapterIdx: idx });
 
-  const state = loadStoryState(project.id, idx);
-  let chapterId = "";
-  let usageTotal: Usage = { promptTokens: 0, completionTokens: 0 };
+  return runPipeline({
+    runId,
+    cfg,
+    manifest,
+    project,
+    idx,
+    brief: input.brief ?? "",
+    intent,
+    budget,
+    emit,
+    resume: { startAt: 1, text: "", chapterId: "" },
+  });
+}
 
-  try {
-    // ── Step 1：章纲（结构化输出 + 契约校验） ────────────────────────────
-    const outline = await runStep<ChapterOutline>({
-      runId,
-      seq: 1,
-      name: "outline",
-      emit,
-      fn: async (stepId) => {
-        const ctx = assembleOutlineContext(state, input.brief ?? "", budget, intent);
-        emit({
-          type: "context",
-          step: "outline",
-          sections: ctx.sections,
-          totalTokens: ctx.totalTokens,
-          budget: ctx.budget,
-        });
-        const res = await callStructured({
-          cfg,
-          messages: ctx.messages,
-          schema: buildChapterOutlineSchema({ intent, manifest }),
-          runId,
-          stepId,
-        });
-        usageTotal = {
-          promptTokens: usageTotal.promptTokens + res.usage.promptTokens,
-          completionTokens: usageTotal.completionTokens + res.usage.completionTokens,
-        };
-        return res.data;
-      },
-    });
+/**
+ * 断点续跑。
+ *
+ * 靠 steps 表算出"最后一次成功到哪一步"，再决定从哪继续：
+ *   outline 缺失或被判失败 → 从章纲重来
+ *   draft 未完成           → 重新生成正文（部分内容会被覆盖，但它已落盘、可读）
+ *   verify 未完成          → 用已落盘的正文直接验收
+ *   全部完成               → 只重算决策，必要时补 revise
+ *
+ * 注意：resume 不会创建新的 run，它沿用原来的 runId，所以 trace 是连续的。
+ */
+export async function resumeRun(runId: string, emit: Emit): Promise<GenerateChapterResult> {
+  const db = getDb();
+  const run = db
+    .prepare("SELECT id, input, status FROM runs WHERE id = ?")
+    .get(runId) as { id: string; input: string; status: string } | undefined;
+  if (!run) throw new Error(`run ${runId} 不存在`);
 
-    chapterId = upsertChapter({
-      projectId: project.id,
-      idx,
-      patch: {
-        title: outline.title,
-        outline: JSON.stringify(outline),
-        status: "outlined",
-      },
-    });
-    applyThreads(project.id, idx, outline);
-    emit({ type: "outline", data: outline, chapterId });
-
-    // ── Step 2：正文（流式） ────────────────────────────────────────────
-    let text = "";
-    await runStep<void>({
-      runId,
-      seq: 2,
-      name: "draft",
-      emit,
-      fn: async (stepId) => {
-        const ctx = assembleDraftContext(state, outline, budget);
-        emit({
-          type: "context",
-          step: "draft",
-          sections: ctx.sections,
-          totalTokens: ctx.totalTokens,
-          budget: ctx.budget,
-        });
-
-        for await (const ev of streamChat(cfg, ctx.messages, { runId, stepId })) {
-          if (ev.type === "delta") {
-            text += ev.text;
-            emit({ type: "delta", text: ev.text });
-          } else {
-            usageTotal = {
-              promptTokens: usageTotal.promptTokens + ev.usage.promptTokens,
-              completionTokens: usageTotal.completionTokens + ev.usage.completionTokens,
-            };
-            emit({ type: "usage", usage: ev.usage });
-          }
-        }
-      },
-    });
-
-    // ── Step 3：验收（先代码判定，再 LLM 判定） ──────────────────────────
-    const verdicts = await runStep<Verdict[]>({
-      runId,
-      seq: 3,
-      name: "verify",
-      emit,
-      fn: async (stepId) => {
-        const ctx: CritiqueContext = {
-          text,
-          wordCount: countWords(text),
-          characterNames: state.characters.map((c) => c.name),
-          threadTitles: state.openThreads.map((t) => t.title),
-          outline,
-        };
-
-        const codeVerdicts = deterministicVerdicts(ctx, state.constraints);
-        const llmVerdicts = await critiqueWithLLM({
-          cfg,
-          ctx,
-          constraints: state.constraints,
-          obligations: outline.obligations,
-          runId,
-          stepId,
-        });
-
-        const merged = [...codeVerdicts, ...llmVerdicts];
-        emit({ type: "verdicts", verdicts: merged });
-        return merged;
-      },
-    });
-
-    const decision = decideAction(verdicts, state.constraints);
-    emit({ type: "decision", action: decision.action, reasons: decision.reasons });
-
-    // ── Step 4：定向重写（仅在需要时，最多一次） ────────────────────────
-    if (decision.action === "rewrite") {
-      const revised = await runStep<string>({
-        runId,
-        seq: 4,
-        name: "revise",
-        emit,
-        fn: async (stepId) => {
-          const messages = buildRevisionMessages({
-            text,
-            verdicts,
-            constraints: state.constraints,
-            outline,
-          });
-          return reviseText({ cfg, messages, runId, stepId });
-        },
-      });
-      text = revised;
-      emit({ type: "revision", text });
+  const project = getOrCreateDefaultProject();
+  const input = (() => {
+    try {
+      return JSON.parse(run.input) as { idx?: number; brief?: string; intent?: unknown };
+    } catch {
+      return {} as { idx?: number; brief?: string; intent?: unknown };
     }
+  })();
 
-    const words = countWords(text);
-    upsertChapter({
-      projectId: project.id,
-      idx,
-      patch: { content: text, word_count: words, status: "drafted" },
-    });
+  const idx = Number(input.idx ?? nextChapterIdx(project.id));
+  const intent = ChapterIntentSchema.parse(input.intent ?? {});
+  const cfg = loadModelConfig();
+  const manifest = loadManifest();
 
-    finishRun(runId, "done", { chapterId, idx, words, decision: decision.action });
-    emit({
-      type: "done",
-      chapterId,
-      chapterIdx: idx,
-      words,
-      usage: usageTotal,
-      decision: decision.action,
-    });
+  const steps = db
+    .prepare("SELECT name, status FROM steps WHERE run_id = ? ORDER BY seq")
+    .all(runId) as { name: string; status: string }[];
+  const done = new Set(steps.filter((s) => s.status === "done").map((s) => s.name));
 
-    return { runId, chapterId, chapterIdx: idx, words };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    finishRun(runId, "failed", { chapterId, idx }, message);
-    throw err;
-  }
+  const chapter = db
+    .prepare("SELECT * FROM chapters WHERE project_id = ? AND idx = ?")
+    .get(project.id, idx) as ChapterRow | undefined;
+
+  let outline = done.has("outline") ? parseOutline(chapter?.outline) : undefined;
+
+  // 正文里的部分内容不足以支撑验收，所以 verify 必须在 draft 之后
+  const hasDraft = done.has("draft");
+  const startAt: 1 | 2 | 3 | 4 = !outline
+    ? 1
+    : !hasDraft
+      ? 2
+      : !done.has("verify")
+        ? 3
+        : 4;
+
+  const text = startAt >= 3 ? (chapter?.content ?? "") : "";
+  const chapterId = chapter?.id ?? "";
+
+  db.prepare("UPDATE runs SET status = 'running', error = NULL, updated_at = ? WHERE id = ?").run(
+    nowIso(),
+    runId,
+  );
+
+  emit({
+    type: "resumed",
+    runId,
+    fromStep: startAt === 1 ? "outline" : startAt === 2 ? "draft" : startAt === 3 ? "verify" : "revise",
+    chapterIdx: idx,
+  });
+
+  return runPipeline({
+    runId,
+    cfg,
+    manifest,
+    project,
+    idx,
+    brief: input.brief ?? "",
+    intent,
+    budget: 12_000,
+    emit,
+    resume: { startAt, outline, text, chapterId },
+  });
 }

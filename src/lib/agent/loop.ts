@@ -1,4 +1,5 @@
 import { getDb, newId, nowIso } from "../db";
+import type { Emit } from "./events";
 
 /**
  * Agent Loop 的最小骨架。
@@ -17,7 +18,7 @@ import { getDb, newId, nowIso } from "../db";
  * assembler.ts 与 gateway.callStructured 里。三者合起来才是完整的 Harness。
  */
 
-export type Emit = (event: Record<string, unknown>) => void;
+export type { AgentEvent, Emit } from "./events";
 
 export type RunStatus = "running" | "done" | "failed" | "paused";
 

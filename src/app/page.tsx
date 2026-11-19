@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ModelConfigPatch } from "@/lib/config";
+import type { AgentEvent } from "@/lib/agent/events";
 
 type PublicCfg = {
   baseUrl: string;
@@ -96,6 +97,7 @@ export default function Home() {
   const [chapterIdx, setChapterIdx] = useState(1);
   const [policy, setPolicy] = useState<"auto" | "none" | "must">("auto");
   const [intentIds, setIntentIds] = useState("");
+  const [resumeId, setResumeId] = useState("");
 
   const [running, setRunning] = useState(false);
   const [steps, setSteps] = useState<StepView[]>([]);
@@ -184,9 +186,7 @@ export default function Home() {
     setCfg((prev) => ({ ...prev, baseUrl: p.baseUrl, model: p.model, jsonMode: p.jsonMode }));
   };
 
-  const run = async () => {
-    if (running) return;
-    setRunning(true);
+  const resetRunState = () => {
     setSteps([]);
     setSections([]);
     setOutline(null);
@@ -197,6 +197,44 @@ export default function Home() {
     setLogs([]);
     setTab("draft");
     setNotice("");
+  };
+
+  /** 两个端点（生成 / 续跑）共用同一个 SSE 消费逻辑。 */
+  const consume = async (res: Response) => {
+    if (!res.ok || !res.body) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error ?? `HTTP ${res.status}`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      let boundary = buffer.indexOf("\n\n");
+      while (boundary >= 0) {
+        const frame = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        boundary = buffer.indexOf("\n\n");
+
+        const line = frame.split("\n").find((l) => l.startsWith("data:"));
+        if (!line) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === "{}") continue;
+
+        handleEvent(JSON.parse(payload) as AgentEvent);
+      }
+    }
+  };
+
+  const run = async () => {
+    if (running) return;
+    setRunning(true);
+    resetRunState();
 
     try {
       const res = await fetch("/api/generate", {
@@ -218,34 +256,7 @@ export default function Home() {
         }),
       });
 
-      if (!res.ok || !res.body) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? `HTTP ${res.status}`);
-      }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let buffer = "";
-
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-
-        let boundary = buffer.indexOf("\n\n");
-        while (boundary >= 0) {
-          const frame = buffer.slice(0, boundary);
-          buffer = buffer.slice(boundary + 2);
-          boundary = buffer.indexOf("\n\n");
-
-          const line = frame.split("\n").find((l) => l.startsWith("data:"));
-          if (!line) continue;
-          const payload = line.slice(5).trim();
-          if (!payload || payload === "{}") continue;
-
-          handleEvent(JSON.parse(payload));
-        }
-      }
+      await consume(res);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       log(`失败：${message}`);
@@ -255,76 +266,93 @@ export default function Home() {
     }
   };
 
-  const handleEvent = (ev: Record<string, unknown>) => {
+  /** 续跑：沿用原 runId，从最后一个成功的 step 之后继续。 */
+  const resume = async () => {
+    const id = resumeId.trim();
+    if (running || !id) return;
+    setRunning(true);
+    resetRunState();
+
+    try {
+      const res = await fetch("/api/resume", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ runId: id }),
+      });
+      await consume(res);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      log(`续跑失败：${message}`);
+      setNotice(`续跑失败：${message}`);
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const handleEvent = (ev: AgentEvent) => {
     switch (ev.type) {
       case "run":
-        log(`run ${String(ev.runId)} · 第 ${String(ev.chapterIdx)} 章`);
+        log(`run ${ev.runId} · 第 ${ev.chapterIdx} 章`);
+        break;
+      case "resumed":
+        log(`续跑 ${ev.runId} · 从 ${ev.fromStep} 开始`);
+        setNotice(`续跑：从 ${ev.fromStep} 继续`);
         break;
       case "step":
         setSteps((prev) => {
-          const rest = prev.filter((s) => s.name !== String(ev.name));
-          return [
-            ...rest,
-            {
-              name: String(ev.name),
-              status: ev.status as StepView["status"],
-              error: ev.error ? String(ev.error) : undefined,
-            },
-          ];
+          const rest = prev.filter((s) => s.name !== ev.name);
+          return [...rest, { name: ev.name, status: ev.status, error: ev.error }];
         });
-        log(`step ${String(ev.name)} → ${String(ev.status)}`);
+        log(`step ${ev.name} → ${ev.status}`);
         break;
       case "context":
-        setSections((ev.sections as SectionReport[]) ?? []);
-        setContextInfo({
-          total: Number(ev.totalTokens ?? 0),
-          budget: Number(ev.budget ?? 0),
-        });
-        log(`上下文装配（${String(ev.step)}）：${String(ev.totalTokens)} tok / 预算 ${String(ev.budget)}`);
+        setSections(ev.sections);
+        setContextInfo({ total: ev.totalTokens, budget: ev.budget });
+        log(`上下文装配（${ev.step}）：${ev.totalTokens} tok / 预算 ${ev.budget}`);
         break;
       case "outline":
         setOutline(ev.data);
         log("章纲已通过契约校验");
         break;
       case "delta":
-        setDraft((prev) => prev + String(ev.text));
+        setDraft((prev) => prev + ev.text);
+        break;
+      case "checkpoint":
+        log(`已落盘 ${ev.chars} 字`);
         break;
       case "verdicts":
-        setVerdicts(
-          (ev.verdicts as { constraintId: string; status: "pass" | "fail" | "unclear"; why: string; evidence: string }[]) ?? [],
-        );
-        log(`校验完成：${(ev.verdicts as unknown[])?.length ?? 0} 条判定`);
+        setVerdicts(ev.verdicts);
+        log(`校验完成：${ev.verdicts.length} 条判定`);
         break;
       case "decision":
-        setDecision(String(ev.action));
+        setDecision(ev.action);
         log(
-          `决策 ${String(ev.action)}` +
-            ((ev.reasons as string[])?.length ? `：${(ev.reasons as string[]).join("；")}` : ""),
+          `决策 ${ev.action}` + (ev.reasons.length ? `：${ev.reasons.join("；")}` : ""),
         );
         break;
       case "revision":
-        setDraft(String(ev.text));
+        setDraft(ev.text);
         log("已按校验结果定向重写");
         break;
       case "usage":
-        setUsage((prev) => {
-          const u = ev.usage as { promptTokens: number; completionTokens: number };
-          return {
-            prompt: (prev?.prompt ?? 0) + u.promptTokens,
-            completion: (prev?.completion ?? 0) + u.completionTokens,
-          };
-        });
+        setUsage((prev) => ({
+          prompt: (prev?.prompt ?? 0) + ev.usage.promptTokens,
+          completion: (prev?.completion ?? 0) + ev.usage.completionTokens,
+        }));
         break;
       case "done":
-        log(`完成：${String(ev.words)} 字`);
-        setNotice(`第 ${String(ev.chapterIdx)} 章已生成，共 ${String(ev.words)} 字`);
+        log(`完成：${ev.words} 字`);
+        setNotice(`第 ${ev.chapterIdx} 章已生成，共 ${ev.words} 字`);
         break;
       case "error":
-        log(`错误：${String(ev.message)}`);
-        setNotice(`生成失败：${String(ev.message)}`);
+        log(`错误：${ev.message}`);
+        setNotice(`生成失败：${ev.message}`);
         break;
-      default:
-        log(`未知事件 ${JSON.stringify(ev).slice(0, 120)}`);
+      default: {
+        // 穷尽性检查：新增事件类型而这里没处理时，这一行会编译报错
+        const unreachable: never = ev;
+        log(`未知事件 ${JSON.stringify(unreachable).slice(0, 120)}`);
+      }
     }
   };
 
@@ -538,6 +566,27 @@ export default function Home() {
                 type="button"
               >
                 {running ? "生成中…" : "生成本章"}
+              </button>
+            </div>
+
+            <div className="row" style={{ marginBottom: 12 }}>
+              <div className="field grow" style={{ marginBottom: 0 }}>
+                <label>续跑（粘贴 runId，从最后一个成功的 step 继续）</label>
+                <input
+                  className="mono"
+                  placeholder="run_4d75881adfe7432a"
+                  value={resumeId}
+                  onChange={(e) => setResumeId(e.target.value)}
+                />
+              </div>
+              <button
+                className="btn"
+                style={{ alignSelf: "flex-end" }}
+                onClick={() => void resume()}
+                disabled={running || !resumeId.trim()}
+                type="button"
+              >
+                续跑
               </button>
             </div>
 
