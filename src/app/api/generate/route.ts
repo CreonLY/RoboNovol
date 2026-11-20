@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { generateChapter } from "@/lib/agent/workflow";
 import type { AgentEvent } from "@/lib/agent/events";
+import { CancelledError } from "@/lib/llm/gateway";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -52,6 +53,9 @@ export async function POST(req: Request) {
 
   const encoder = new TextEncoder();
   let closed = false;
+  // 客户端断开（cancel / 页面关闭）时中止上游模型请求，别让它白烧 token
+  const ac = new AbortController();
+  req.signal.addEventListener("abort", () => ac.abort());
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -65,12 +69,15 @@ export async function POST(req: Request) {
       };
 
       try {
-        await generateChapter(parsed.data, send);
+        await generateChapter(parsed.data, send, { signal: ac.signal });
       } catch (err) {
-        send({
-          type: "error",
-          message: err instanceof Error ? err.message : String(err),
-        });
+        // 取消不是错误：客户端已经走了，没必要再写一条 error 事件
+        if (!(err instanceof CancelledError)) {
+          send({
+            type: "error",
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
       } finally {
         if (!closed) {
           closed = true;
@@ -83,9 +90,8 @@ export async function POST(req: Request) {
       }
     },
     cancel() {
-      // 注意：这里只是停止向前端推送，模型请求本身不会被中断。
-      // 生产环境应把 AbortController 传到 workflow 里实现真正取消。
       closed = true;
+      ac.abort();
     },
   });
 

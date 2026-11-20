@@ -28,8 +28,15 @@ export class LLMHttpError extends Error {
   }
 }
 
-export class SchemaValidationError extends Error {
-  issues: string;
+/** 主动取消（客户端断开 / 用户点停）。与"失败"区分开：它不该被记成 error。 */
+export class CancelledError extends Error {
+  constructor() {
+    super("任务已取消");
+    this.name = "CancelledError";
+  }
+}
+
+export class SchemaValidationError extends Error {  issues: string;
   raw: string;
   constructor(issues: string, raw: string) {
     super(`结构化输出未通过契约校验: ${issues}`);
@@ -113,18 +120,34 @@ export type CallOptions = {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  /** 外部取消信号。客户端断开或用户点停时由 route 触发。 */
+  signal?: AbortSignal;
 };
+
+/**
+ * 合并"超时"与"外部取消"。
+ * 用 AbortSignal.any 而不是自己监听，是因为它同时保证两种原因都能让 fetch 立刻中断，
+ * 且不会出现监听器泄漏。
+ */
+function combinedSignal(timeoutMs: number, external?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return external ? AbortSignal.any([external, timeout]) : timeout;
+}
 
 async function postWithRetry(
   cfg: ModelConfig,
   body: Record<string, unknown>,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<Response> {
   const url = `${cfg.baseUrl.replace(/\/+$/, "")}/chat/completions`;
   const maxAttempts = 3;
   let lastErr: unknown;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    // 已经取消就别再发起新请求
+    if (signal?.aborted) throw new CancelledError();
+
     try {
       const res = await fetch(url, {
         method: "POST",
@@ -133,7 +156,7 @@ async function postWithRetry(
           authorization: `Bearer ${cfg.apiKey}`,
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: combinedSignal(timeoutMs, signal),
       });
 
       if (!res.ok) {
@@ -143,6 +166,10 @@ async function postWithRetry(
       return res;
     } catch (err) {
       lastErr = err;
+      // 主动取消：不重试、不当成故障
+      if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+        throw new CancelledError();
+      }
       if (attempt === maxAttempts || !isRetryable(err)) break;
       await sleep(backoffMs(attempt));
     }
@@ -178,7 +205,7 @@ export async function callChat(
   const started = performance.now();
   let res: Response;
   try {
-    res = await postWithRetry(cfg, body, opts.timeoutMs ?? 120_000);
+    res = await postWithRetry(cfg, body, opts.timeoutMs ?? 120_000, opts.signal);
   } catch (err) {
     // 端点不支持 response_format 时自动降级（中转站常见）
     const notSupported =
@@ -187,7 +214,7 @@ export async function callChat(
       /response_format|json_object/i.test(err.body);
     if (notSupported && body.response_format) {
       delete body.response_format;
-      res = await postWithRetry(cfg, body, opts.timeoutMs ?? 120_000);
+      res = await postWithRetry(cfg, body, opts.timeoutMs ?? 120_000, opts.signal);
     } else {
       recordCall({
         runId: opts.runId,
@@ -256,13 +283,13 @@ export async function* streamChat(
   const started = performance.now();
   let res: Response;
   try {
-    res = await postWithRetry(cfg, body, opts.timeoutMs ?? 300_000);
+    res = await postWithRetry(cfg, body, opts.timeoutMs ?? 300_000, opts.signal);
   } catch (err) {
     const notSupported =
       err instanceof LLMHttpError && err.status === 400 && /stream_options/i.test(err.body);
     if (notSupported) {
       delete body.stream_options;
-      res = await postWithRetry(cfg, body, opts.timeoutMs ?? 300_000);
+      res = await postWithRetry(cfg, body, opts.timeoutMs ?? 300_000, opts.signal);
     } else {
       recordCall({
         runId: opts.runId,
@@ -374,6 +401,7 @@ export async function callStructured<T>(args: {
   maxRepair?: number;
   temperature?: number;
   maxTokens?: number;
+  signal?: AbortSignal;
 }): Promise<{ data: T; usage: Usage; attempts: number }> {
   const { cfg, schema } = args;
   const maxRepair = args.maxRepair ?? 2;
@@ -390,6 +418,7 @@ export async function callStructured<T>(args: {
       jsonMode: args.jsonMode ?? cfg.jsonMode,
       temperature: args.temperature,
       maxTokens: args.maxTokens,
+      signal: args.signal,
     });
     usage = {
       promptTokens: usage.promptTokens + res.usage.promptTokens,

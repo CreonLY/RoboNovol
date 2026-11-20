@@ -57,8 +57,8 @@ export type AgentEvent =
   | { type: "checkpoint"; chapterId: string; chars: number }
   /** token 用量 */
   | { type: "usage"; usage: UsageReport }
-  /** 校验判定 */
-  | { type: "verdicts"; verdicts: Verdict[] }
+  /** 校验判定。phase=recheck 表示这是重写之后的复验（只覆盖之前判 fail 的那些） */
+  | { type: "verdicts"; verdicts: Verdict[]; phase?: "primary" | "recheck" }
   /** 代码做出的决策 */
   | { type: "decision"; action: "accept" | "rewrite" | "block"; reasons: string[] }
   /** 定向重写后的完整正文 */

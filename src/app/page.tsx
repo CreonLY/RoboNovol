@@ -115,6 +115,7 @@ export default function Home() {
   const [notice, setNotice] = useState("");
 
   const draftRef = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const log = useCallback((text: string) => {
     setLogs((prev) => [
@@ -235,11 +236,14 @@ export default function Home() {
     if (running) return;
     setRunning(true);
     resetRunState();
+    const ac = new AbortController();
+    abortRef.current = ac;
 
     try {
       const res = await fetch("/api/generate", {
         method: "POST",
         headers: { "content-type": "application/json" },
+        signal: ac.signal,
         body: JSON.stringify({
           chapterIdx,
           brief,
@@ -259,9 +263,15 @@ export default function Home() {
       await consume(res);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      log(`失败：${message}`);
-      setNotice(`生成失败：${message}`);
+      if (ac.signal.aborted) {
+        log("已停止（正文保留在最后一次落盘的位置，可用 runId 续跑）");
+        setNotice("已停止");
+      } else {
+        log(`失败：${message}`);
+        setNotice(`生成失败：${message}`);
+      }
     } finally {
+      abortRef.current = null;
       setRunning(false);
     }
   };
@@ -272,21 +282,34 @@ export default function Home() {
     if (running || !id) return;
     setRunning(true);
     resetRunState();
+    const ac = new AbortController();
+    abortRef.current = ac;
 
     try {
       const res = await fetch("/api/resume", {
         method: "POST",
         headers: { "content-type": "application/json" },
+        signal: ac.signal,
         body: JSON.stringify({ runId: id }),
       });
       await consume(res);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      log(`续跑失败：${message}`);
-      setNotice(`续跑失败：${message}`);
+      if (ac.signal.aborted) {
+        log("续跑已停止");
+        setNotice("续跑已停止");
+      } else {
+        log(`续跑失败：${message}`);
+        setNotice(`续跑失败：${message}`);
+      }
     } finally {
+      abortRef.current = null;
       setRunning(false);
     }
+  };
+
+  const stop = () => {
+    abortRef.current?.abort();
   };
 
   const handleEvent = (ev: AgentEvent) => {
@@ -322,7 +345,9 @@ export default function Home() {
         break;
       case "verdicts":
         setVerdicts(ev.verdicts);
-        log(`校验完成：${ev.verdicts.length} 条判定`);
+        log(
+          `${ev.phase === "recheck" ? "复验" : "校验"}完成：${ev.verdicts.length} 条判定`,
+        );
         break;
       case "decision":
         setDecision(ev.action);
@@ -567,6 +592,16 @@ export default function Home() {
               >
                 {running ? "生成中…" : "生成本章"}
               </button>
+              {running && (
+                <button
+                  className="btn"
+                  style={{ alignSelf: "flex-end" }}
+                  onClick={stop}
+                  type="button"
+                >
+                  停止
+                </button>
+              )}
             </div>
 
             <div className="row" style={{ marginBottom: 12 }}>

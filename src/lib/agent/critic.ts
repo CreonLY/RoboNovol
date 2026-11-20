@@ -36,8 +36,13 @@ export async function critiqueWithLLM(args: {
   obligations: Obligation[];
   runId: string;
   stepId: string;
+  /** 只判这些约束（复验时用来省钱：没被判 fail 的不用再看一遍） */
+  onlyIds?: string[];
+  signal?: AbortSignal;
 }): Promise<Verdict[]> {
-  const judged = llmJudgedConstraints(args.constraints, args.ctx.characterNames);
+  const judged = llmJudgedConstraints(args.constraints, args.ctx.characterNames).filter(
+    (c) => !args.onlyIds || args.onlyIds.includes(c.id),
+  );
   if (judged.length === 0) return [];
 
   const obligationText = args.obligations.length
@@ -98,6 +103,7 @@ export async function critiqueWithLLM(args: {
     stepId: args.stepId,
     jsonMode: args.cfg.jsonMode,
     maxRepair: 2,
+    signal: args.signal,
   });
 
   return res.data.verdicts.map((v) => ({
@@ -159,12 +165,14 @@ export async function reviseText(args: {
   messages: ChatMessage[];
   runId: string;
   stepId: string;
+  signal?: AbortSignal;
 }): Promise<string> {
   const res = await callChat(args.cfg, args.messages, {
     runId: args.runId,
     stepId: args.stepId,
     temperature: 0.8,
     jsonMode: false,
+    signal: args.signal,
   });
   return res.text.trim();
 }

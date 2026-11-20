@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { resumeRun } from "@/lib/agent/workflow";
 import type { AgentEvent } from "@/lib/agent/events";
+import { CancelledError } from "@/lib/llm/gateway";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -34,6 +35,8 @@ export async function POST(req: Request) {
 
   const encoder = new TextEncoder();
   let closed = false;
+  const ac = new AbortController();
+  req.signal.addEventListener("abort", () => ac.abort());
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -47,9 +50,11 @@ export async function POST(req: Request) {
       };
 
       try {
-        await resumeRun(parsed.data.runId, send);
+        await resumeRun(parsed.data.runId, send, { signal: ac.signal });
       } catch (err) {
-        send({ type: "error", message: err instanceof Error ? err.message : String(err) });
+        if (!(err instanceof CancelledError)) {
+          send({ type: "error", message: err instanceof Error ? err.message : String(err) });
+        }
       } finally {
         if (!closed) {
           closed = true;
@@ -63,6 +68,7 @@ export async function POST(req: Request) {
     },
     cancel() {
       closed = true;
+      ac.abort();
     },
   });
 

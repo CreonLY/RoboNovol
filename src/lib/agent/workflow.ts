@@ -23,7 +23,7 @@ import {
   type Verdict,
 } from "./critic";
 import { loadModelConfig, type ModelConfig } from "../config";
-import { callStructured, streamChat, type Usage } from "../llm/gateway";
+import { callStructured, streamChat, CancelledError, type Usage } from "../llm/gateway";
 import { assembleDraftContext, assembleOutlineContext, type StoryState } from "./assembler";
 import {
   ChapterIntentSchema,
@@ -230,12 +230,13 @@ function sumUsage(runId: string): Usage {
   };
 }
 
-function storedVerdicts(runId: string): Verdict[] {  const row = getDb()
+function storedVerdicts(runId: string, stepName = "verify"): Verdict[] {
+  const row = getDb()
     .prepare(
-      `SELECT output FROM steps WHERE run_id = ? AND name = 'verify' AND status = 'done'
+      `SELECT output FROM steps WHERE run_id = ? AND name = ? AND status = 'done'
        ORDER BY seq DESC, started_at DESC LIMIT 1`,
     )
-    .get(runId) as { output: string } | undefined;
+    .get(runId, stepName) as { output: string } | undefined;
   if (!row) return [];
   try {
     const parsed: unknown = JSON.parse(row.output);
@@ -243,6 +244,13 @@ function storedVerdicts(runId: string): Verdict[] {  const row = getDb()
   } catch {
     return [];
   }
+}
+
+/** 用新判定覆盖同 id 的旧判定，其余保留。 */
+function mergeVerdicts(base: Verdict[], patch: Verdict[]): Verdict[] {
+  const map = new Map(base.map((v) => [v.constraintId, v]));
+  for (const v of patch) map.set(v.constraintId, v);
+  return [...map.values()];
 }
 
 /** 续跑起点：从哪个 step 开始重做。 */
@@ -263,11 +271,12 @@ type PipelineArgs = {
   intent: ChapterIntent;
   budget: number;
   emit: Emit;
+  signal?: AbortSignal;
   resume: ResumePoint;
 };
 
 async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
-  const { runId, cfg, manifest, project, idx, brief, intent, budget, emit, resume } = args;
+  const { runId, cfg, manifest, project, idx, brief, intent, budget, emit, signal, resume } = args;
   const state = loadStoryState(project.id, idx);
 
   let chapterId = resume.chapterId;
@@ -298,6 +307,7 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
             schema: buildChapterOutlineSchema({ intent, manifest }),
             runId,
             stepId,
+            signal,
           });
           usageTotal = {
             promptTokens: usageTotal.promptTokens + res.usage.promptTokens,
@@ -356,7 +366,7 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
             budget: ctx.budget,
           });
 
-          for await (const ev of streamChat(cfg, ctx.messages, { runId, stepId })) {
+          for await (const ev of streamChat(cfg, ctx.messages, { runId, stepId, signal })) {
             if (ev.type === "delta") {
               text += ev.text;
               emit({ type: "delta", text: ev.text });
@@ -412,25 +422,31 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
             obligations: ol.obligations,
             runId,
             stepId,
+            signal,
           });
 
           const merged = [...codeVerdicts, ...llmVerdicts];
-          emit({ type: "verdicts", verdicts: merged });
+          emit({ type: "verdicts", verdicts: merged, phase: "primary" });
           return merged;
         },
       });
     } else {
       verdicts = storedVerdicts(runId);
-      if (verdicts.length) emit({ type: "verdicts", verdicts });
+      // 续跑时把上一次的复验结果一并算进来，避免把"已修好"的重新当成 fail
+      const recheck = storedVerdicts(runId, "reverify");
+      if (recheck.length) verdicts = mergeVerdicts(verdicts, recheck);
+      if (verdicts.length) emit({ type: "verdicts", verdicts, phase: "primary" });
     }
 
-    const decision = decideAction(verdicts, state.constraints);
+    let decision = decideAction(verdicts, state.constraints);
     emit({ type: "decision", action: decision.action, reasons: decision.reasons });
+    let finalDecision: "accept" | "rewrite" | "block" = decision.action;
 
     // ── Step 4：定向重写（仅在需要时，最多一次） ────────────────────────
     // 注意：只有在"没有重做过正文"的前提下，旧的 revise 结果才作数。
     // 重做了 draft 就必须重新判定是否能沿用旧修订。
     const priorReviseUsable = resume.startAt >= 3 && stepDone(runId, "revise");
+
     if (decision.action === "rewrite" && !priorReviseUsable) {
       const revised = await runStep<string>({
         runId,
@@ -444,11 +460,71 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
             constraints: state.constraints,
             outline: ol,
           });
-          return reviseText({ cfg, messages, runId, stepId });
+          return reviseText({ cfg, messages, runId, stepId, signal });
         },
       });
       text = revised;
       emit({ type: "revision", text });
+
+      // ── Step 5：复验（只查之前判 fail 的约束，省 token） ──────────────
+      const failedIds = verdicts.filter((v) => v.status === "fail").map((v) => v.constraintId);
+      if (failedIds.length > 0) {
+        const recheck = await runStep<Verdict[]>({
+          runId,
+          seq: 5,
+          name: "reverify",
+          emit,
+          fn: async (stepId) => {
+            const ctx: CritiqueContext = {
+              text,
+              wordCount: countWords(text),
+              characterNames: state.characters.map((c) => c.name),
+              threadTitles: state.openThreads.map((t) => t.title),
+              outline: ol,
+            };
+            const codeVerdicts = deterministicVerdicts(ctx, state.constraints).filter((v) =>
+              failedIds.includes(v.constraintId),
+            );
+            const llmVerdicts = await critiqueWithLLM({
+              cfg,
+              ctx,
+              constraints: state.constraints,
+              obligations: ol.obligations,
+              runId,
+              stepId,
+              onlyIds: failedIds,
+              signal,
+            });
+            const merged = [...codeVerdicts, ...llmVerdicts];
+            emit({ type: "verdicts", verdicts: merged, phase: "recheck" });
+            return merged;
+          },
+        });
+
+        verdicts = mergeVerdicts(verdicts, recheck);
+        decision = decideAction(verdicts, state.constraints);
+
+        if (decision.action === "accept") {
+          finalDecision = "accept";
+          emit({ type: "decision", action: "accept", reasons: ["定向重写后复验通过"] });
+        } else {
+          // 重写只做一次。仍未通过就停下来交给人，不要自动循环烧 token。
+          finalDecision = "block";
+          emit({
+            type: "decision",
+            action: "block",
+            reasons: ["定向重写一次后仍未通过，需要人工介入", ...decision.reasons],
+          });
+        }
+      }
+    } else if (decision.action === "rewrite" && priorReviseUsable) {
+      // 已经改过一次且复验仍不过（或没有复验记录）→ 不再自动重写
+      finalDecision = "block";
+      emit({
+        type: "decision",
+        action: "block",
+        reasons: ["已重写过一次，复验仍未通过，需要人工介入", ...decision.reasons],
+      });
     }
 
     const words = countWords(text);
@@ -461,18 +537,23 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
     // 以账本为准：覆盖本次 run 的全部调用，包括 critic 与 revise，也包括续跑前已发生的调用
     const finalUsage = sumUsage(runId);
 
-    finishRun(runId, "done", { chapterId, idx, words, decision: decision.action, usage: finalUsage });
+    finishRun(runId, "done", { chapterId, idx, words, decision: finalDecision, usage: finalUsage });
     emit({
       type: "done",
       chapterId,
       chapterIdx: idx,
       words,
       usage: finalUsage,
-      decision: decision.action,
+      decision: finalDecision,
     });
 
     return { runId, chapterId, chapterIdx: idx, words };
   } catch (err) {
+    if (err instanceof CancelledError) {
+      // 取消不是失败：run 标 paused，正文保留在最后一个 checkpoint，可以 resume 接着做
+      finishRun(runId, "paused", { chapterId, idx, usage: sumUsage(runId) }, "已取消");
+      throw err;
+    }
     const message = err instanceof Error ? err.message : String(err);
     finishRun(runId, "failed", { chapterId, idx, usage: sumUsage(runId) }, message);
     throw err;
@@ -482,6 +563,7 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
 export async function generateChapter(
   input: GenerateChapterInput,
   emit: Emit,
+  opts: { signal?: AbortSignal } = {},
 ): Promise<GenerateChapterResult> {
   const cfg = loadModelConfig();
   const project = getOrCreateDefaultProject();
@@ -507,6 +589,7 @@ export async function generateChapter(
     intent,
     budget,
     emit,
+    signal: opts.signal,
     resume: { startAt: 1, text: "", chapterId: "" },
   });
 }
@@ -522,7 +605,11 @@ export async function generateChapter(
  *
  * 注意：resume 不会创建新的 run，它沿用原来的 runId，所以 trace 是连续的。
  */
-export async function resumeRun(runId: string, emit: Emit): Promise<GenerateChapterResult> {
+export async function resumeRun(
+  runId: string,
+  emit: Emit,
+  opts: { signal?: AbortSignal } = {},
+): Promise<GenerateChapterResult> {
   const db = getDb();
   const run = db
     .prepare("SELECT id, input, status FROM runs WHERE id = ?")
@@ -572,12 +659,19 @@ export async function resumeRun(runId: string, emit: Emit): Promise<GenerateChap
     runId,
   );
 
-  emit({
-    type: "resumed",
-    runId,
-    fromStep: startAt === 1 ? "outline" : startAt === 2 ? "draft" : startAt === 3 ? "verify" : "revise",
-    chapterIdx: idx,
-  });
+  // 语义要准：startAt=4 且 revise 已完成 → 其实无事可做，只是结算与重算决策，不是"从 revise 开始"
+  const fromStep =
+    startAt === 1
+      ? "outline"
+      : startAt === 2
+        ? "draft"
+        : startAt === 3
+          ? "verify"
+          : stepDone(runId, "revise")
+            ? "settle"
+            : "revise";
+
+  emit({ type: "resumed", runId, fromStep, chapterIdx: idx });
 
   return runPipeline({
     runId,
@@ -589,6 +683,7 @@ export async function resumeRun(runId: string, emit: Emit): Promise<GenerateChap
     intent,
     budget: 12_000,
     emit,
+    signal: opts.signal,
     resume: { startAt, outline, text, chapterId },
   });
 }
