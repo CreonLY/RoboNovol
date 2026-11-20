@@ -35,6 +35,54 @@ export const ObligationSchema = z.object({
 
 export type Obligation = z.infer<typeof ObligationSchema>;
 
+/**
+ * 章末事实抽取契约。
+ *
+ * 这是"世界状态"的唯一写入入口，所以设计得很保守：
+ *   - 用**名字**而不是 id（模型只认识名字；id 由代码解析，解析不到就丢弃）
+ *   - 每条变化必须带 evidence（引用正文原句），逼它只在正文支持时才记录
+ *   - 只有 4 种动作，不接受自由发挥
+ *
+ * 为什么不直接用正文做状态：正文是叙事，状态是事实。混在一起，后面的章节会读到
+ * "修辞上成立、事实上不存在"的设定。
+ */
+export const ChapterExtractSchema = z.object({
+  /** 一句话概括本章发生了什么（供后续上下文/摘要使用） */
+  summary: z.string().min(10).max(200),
+
+  characterChanges: z
+    .array(
+      z.object({
+        name: z.string().min(1),
+        /** 状态增量：键值对，会 merge 进 characters.state */
+        stateDelta: z
+          .array(z.object({ key: z.string().min(1), value: z.string() }))
+          .default([]),
+        /** 本章学到的新信息，追加到 knows */
+        knowledgeGained: z.array(z.string().min(1)).default([]),
+        /** 目标发生变化时填写，空表示不变 */
+        goalChange: z.string().default(""),
+        /** 正文依据（引用原句或明确描述） */
+        evidence: z.string().min(4),
+      }),
+    )
+    .default([]),
+
+  threadChanges: z
+    .array(
+      z.object({
+        /** 已有线索用标题逐字匹配；新埋的伏笔 action=plant */
+        threadTitle: z.string().min(1),
+        action: z.enum(["advance", "payoff", "plant", "dormant"]),
+        note: z.string().default(""),
+        evidence: z.string().min(4),
+      }),
+    )
+    .default([]),
+});
+
+export type ChapterExtract = z.infer<typeof ChapterExtractSchema>;
+
 const OutlineObject = z.object({
   title: z.string().min(2).max(30),
   coreEvent: z.string().min(4),

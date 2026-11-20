@@ -111,6 +111,9 @@ export default function Home() {
     { constraintId: string; status: "pass" | "fail" | "unclear"; why: string; evidence: string }[]
   >([]);
   const [decision, setDecision] = useState("");
+  const [stateInfo, setStateInfo] = useState<
+    { chars: number; threads: number; planted: number; skipped: string[] } | null
+  >(null);
   const [tab, setTab] = useState<"draft" | "outline" | "verify" | "context" | "log">("draft");
   const [notice, setNotice] = useState("");
 
@@ -195,6 +198,7 @@ export default function Home() {
     setUsage(null);
     setVerdicts([]);
     setDecision("");
+    setStateInfo(null);
     setLogs([]);
     setTab("draft");
     setNotice("");
@@ -358,6 +362,18 @@ export default function Home() {
       case "revision":
         setDraft(ev.text);
         log("已按校验结果定向重写");
+        break;
+      case "state":
+        setStateInfo({
+          chars: ev.updatedCharacters,
+          threads: ev.updatedThreads,
+          planted: ev.plantedThreads,
+          skipped: ev.skipped,
+        });
+        log(
+          `状态写回：人物 ${ev.updatedCharacters}、线索 ${ev.updatedThreads}、新伏笔 ${ev.plantedThreads}` +
+            (ev.skipped.length ? `（跳过 ${ev.skipped.length}）` : ""),
+        );
         break;
       case "usage":
         setUsage((prev) => ({
@@ -724,6 +740,20 @@ export default function Home() {
                 <p className="hint" style={{ marginTop: 8 }}>
                   ● 绿=通过　黄=拿不准（需人工看一眼）　红=不通过
                 </p>
+
+                {stateInfo && (
+                  <div style={{ marginTop: 12, borderTop: "1px solid var(--border)", paddingTop: 10 }}>
+                    <div className="hint">
+                      状态写回：人物 {stateInfo.chars} · 线索 {stateInfo.threads} · 新伏笔{" "}
+                      {stateInfo.planted}
+                    </div>
+                    {stateInfo.skipped.length > 0 && (
+                      <div className="hint" style={{ color: "var(--warn)" }}>
+                        跳过 {stateInfo.skipped.length} 条：{stateInfo.skipped.join("；")}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 

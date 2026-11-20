@@ -63,6 +63,14 @@ export type AgentEvent =
   | { type: "decision"; action: "accept" | "rewrite" | "block"; reasons: string[] }
   /** 定向重写后的完整正文 */
   | { type: "revision"; text: string }
+  /** 章末事实已写回（世界状态发生变化） */
+  | {
+      type: "state";
+      updatedCharacters: number;
+      updatedThreads: number;
+      plantedThreads: number;
+      skipped: string[];
+    }
   | {
       type: "done";
       chapterId: string;

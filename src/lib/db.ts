@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS characters (
   doesnt_know  TEXT NOT NULL DEFAULT '[]',
   constraints  TEXT NOT NULL DEFAULT '[]',
   state        TEXT NOT NULL DEFAULT '{}',
+  last_seen_chapter INTEGER,
   updated_at   TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_characters_project ON characters(project_id);
@@ -68,6 +69,7 @@ CREATE TABLE IF NOT EXISTS chapters (
   title       TEXT NOT NULL DEFAULT '',
   outline     TEXT NOT NULL DEFAULT '{}',
   content     TEXT NOT NULL DEFAULT '',
+  summary     TEXT NOT NULL DEFAULT '',
   word_count  INTEGER NOT NULL DEFAULT 0,
   status      TEXT NOT NULL DEFAULT 'draft',
   created_at  TEXT NOT NULL,
@@ -138,8 +140,19 @@ export function getDb(): DatabaseSync {
   db.exec("PRAGMA foreign_keys = ON");
   db.exec(SCHEMA);
 
+  // 轻量迁移：CREATE TABLE IF NOT EXISTS 不会给已有库补列，这里补。
+  // 只加列、不删列、不改类型——破坏性变更走显式迁移脚本。
+  ensureColumn(db, "characters", "last_seen_chapter", "INTEGER");
+  ensureColumn(db, "chapters", "summary", "TEXT NOT NULL DEFAULT ''");
+
   globalThis.__novelHelperDb = db;
   return db;
+}
+
+function ensureColumn(db: DatabaseSync, table: string, column: string, ddl: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (cols.some((c) => c.name === column)) return;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
 }
 
 export function nowIso(): string {
@@ -186,6 +199,7 @@ export type CharacterRow = {
   doesnt_know: string;
   constraints: string;
   state: string;
+  last_seen_chapter: number | null;
   updated_at: string;
 };
 
@@ -209,6 +223,7 @@ export type ChapterRow = {
   title: string;
   outline: string;
   content: string;
+  summary: string;
   word_count: number;
   status: string;
   created_at: string;

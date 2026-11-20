@@ -28,9 +28,12 @@ import { assembleDraftContext, assembleOutlineContext, type StoryState } from ".
 import {
   ChapterIntentSchema,
   buildChapterOutlineSchema,
+  type ChapterExtract,
   type ChapterIntent,
   type ChapterOutline,
 } from "./schemas";
+import { extractChapterState } from "./extract";
+import { applyChapterExtract } from "./state-apply";
 import { finishRun, runStep, startRun } from "./loop";
 import type { Emit } from "./events";
 
@@ -92,7 +95,11 @@ function loadStoryState(projectId: string, nextIdx: number): StoryState {
     .all(projectId) as CharacterRow[];
 
   const openThreads = db
-    .prepare("SELECT * FROM threads WHERE project_id = ? AND status = 'open' ORDER BY id")
+    .prepare(
+      `SELECT * FROM threads
+       WHERE project_id = ? AND status IN ('open', 'active', 'dormant')
+       ORDER BY id`,
+    )
     .all(projectId) as ThreadRow[];
 
   const manifest = loadManifest();
@@ -128,7 +135,9 @@ function nextChapterIdx(projectId: string): number {
 function upsertChapter(args: {
   projectId: string;
   idx: number;
-  patch: Partial<Pick<ChapterRow, "title" | "outline" | "content" | "word_count" | "status">>;
+  patch: Partial<
+    Pick<ChapterRow, "title" | "outline" | "content" | "summary" | "word_count" | "status">
+  >;
 }): string {
   const db = getDb();
   const existing = db
@@ -139,8 +148,8 @@ function upsertChapter(args: {
     const id = newId("ch");
     const ts = nowIso();
     db.prepare(
-      `INSERT INTO chapters (id, project_id, idx, title, outline, content, word_count, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO chapters (id, project_id, idx, title, outline, content, summary, word_count, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       args.projectId,
@@ -148,6 +157,7 @@ function upsertChapter(args: {
       args.patch.title ?? "",
       args.patch.outline ?? "{}",
       args.patch.content ?? "",
+      args.patch.summary ?? "",
       args.patch.word_count ?? 0,
       args.patch.status ?? "draft",
       ts,
@@ -157,12 +167,14 @@ function upsertChapter(args: {
   }
 
   db.prepare(
-    `UPDATE chapters SET title = ?, outline = ?, content = ?, word_count = ?, status = ?, updated_at = ?
+    `UPDATE chapters
+     SET title = ?, outline = ?, content = ?, summary = ?, word_count = ?, status = ?, updated_at = ?
      WHERE id = ?`,
   ).run(
     args.patch.title ?? existing.title,
     args.patch.outline ?? existing.outline,
     args.patch.content ?? existing.content,
+    args.patch.summary ?? existing.summary,
     args.patch.word_count ?? existing.word_count,
     args.patch.status ?? existing.status,
     nowIso(),
@@ -534,10 +546,49 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
       patch: { content: text, word_count: words, status: "drafted" },
     });
 
+    // ── Step 6：章末事实抽取 + 写回 ────────────────────────────────────
+    // 被 block 的章节不进状态：内容没被认可，就不该污染世界状态。
+    let extractSummary = "";
+    if (finalDecision !== "block" && !stepDone(runId, "extract")) {
+      const extract = await runStep<ChapterExtract>({
+        runId,
+        seq: 6,
+        name: "extract",
+        emit,
+        fn: async (stepId) =>
+          extractChapterState({
+            cfg,
+            text,
+            outline: ol,
+            state,
+            runId,
+            stepId,
+            signal,
+          }),
+      });
+
+      const applied = applyChapterExtract({
+        projectId: project.id,
+        idx,
+        extract,
+      });
+      extractSummary = extract.summary;
+
+      upsertChapter({ projectId: project.id, idx, patch: { summary: extract.summary } });
+      emit({ type: "state", ...applied });
+    }
+
     // 以账本为准：覆盖本次 run 的全部调用，包括 critic 与 revise，也包括续跑前已发生的调用
     const finalUsage = sumUsage(runId);
 
-    finishRun(runId, "done", { chapterId, idx, words, decision: finalDecision, usage: finalUsage });
+    finishRun(runId, "done", {
+      chapterId,
+      idx,
+      words,
+      decision: finalDecision,
+      usage: finalUsage,
+      summary: extractSummary,
+    });
     emit({
       type: "done",
       chapterId,

@@ -30,3 +30,4 @@ function readSkill(relPath: string): string {
 export const loadConstitution = () => readSkill("agent.md");
 export const loadOutlineSkill = () => readSkill("outline-chapter/SKILL.md");
 export const loadDraftSkill = () => readSkill("draft-chapter/SKILL.md");
+export const loadExtractSkill = () => readSkill("extract-state/SKILL.md");
