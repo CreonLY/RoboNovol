@@ -114,14 +114,12 @@ export function applyChapterExtract(args: {
         `UPDATE threads SET status = 'paid', actual_payoff_ch = ?, detail = ?, updated_at = ?
          WHERE id = ?`,
       ).run(args.idx, change.note || row.detail, ts, row.id);
-    } else if (change.action === "advance") {
-      db.prepare(
-        `UPDATE threads SET status = 'active', detail = ?, updated_at = ? WHERE id = ?`,
-      ).run(change.note || row.detail, ts, row.id);
     } else {
-      // dormant
+      // advance：推进但未结束。已经是 paid 的不会被退回成 active——已回收的线不该复活。
       db.prepare(
-        `UPDATE threads SET status = 'dormant', detail = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE threads SET status = CASE WHEN status = 'paid' THEN 'paid' ELSE 'active' END,
+                           detail = ?, updated_at = ?
+         WHERE id = ?`,
       ).run(change.note || row.detail, ts, row.id);
     }
     updatedThreads += 1;

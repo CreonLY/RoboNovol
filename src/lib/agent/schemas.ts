@@ -73,7 +73,12 @@ export const ChapterExtractSchema = z.object({
       z.object({
         /** 已有线索用标题逐字匹配；新埋的伏笔 action=plant */
         threadTitle: z.string().min(1),
-        action: z.enum(["advance", "payoff", "plant", "dormant"]),
+        /**
+         * 只有三种观察得到的动作。
+         * `dormant` 被**刻意移除**：休眠是作者的决定，不是观察结果。
+         * 本章没提到的线索，直接不记录即可——"没发生"不需要记一条事件。
+         */
+        action: z.enum(["advance", "payoff", "plant"]),
         note: z.string().default(""),
         evidence: z.string().min(4),
       }),
@@ -88,7 +93,15 @@ const OutlineObject = z.object({
   coreEvent: z.string().min(4),
   beats: z.array(z.string().min(4)).min(3).max(10),
   characters: z.array(z.string().min(1)).default([]),
-  threadsToPlant: z.array(z.string().min(2)).default([]),
+  threadsToPlant: z
+    .array(
+      z
+        .string()
+        .min(2)
+        .max(20, "伏笔标题不超过 20 字——它是钩子，不是摘要；细节放正文"),
+    )
+    .max(3, "一章最多埋 3 条新伏笔，多了读者记不住")
+    .default([]),
   threadsToPayoff: z.array(z.string().min(2)).default([]),
   emotion: z.string().min(2).default(""),
   hook: z.string().min(2),
