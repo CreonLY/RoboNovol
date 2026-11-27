@@ -517,7 +517,11 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
       text = revised;
       emit({ type: "revision", text });
 
-      // ── Step 5：复验（只查之前判 fail 的约束，省 token） ──────────────
+      // ── Step 5：复验 ────────────────────────────────────────────────────
+      // 两条规则：
+      //   1. 代码类判定（字数 / 正则 / 引用）**全量重跑**——零成本，且文本变了就该重算。
+      //      真实踩过：revise 把字数从 2936 改到 3466，复验只查 vow-2，字数没人复核。
+      //   2. LLM 类判定只查上次 fail 的——省 token。
       const failedIds = verdicts.filter((v) => v.status === "fail").map((v) => v.constraintId);
       if (failedIds.length > 0) {
         const recheck = await runStep<Verdict[]>({
@@ -533,9 +537,7 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
               threadTitles: state.openThreads.map((t) => t.title),
               outline: ol,
             };
-            const codeVerdicts = deterministicVerdicts(ctx, state.constraints).filter((v) =>
-              failedIds.includes(v.constraintId),
-            );
+            const codeVerdicts = deterministicVerdicts(ctx, state.constraints);
             const llmVerdicts = await critiqueWithLLM({
               cfg,
               ctx,
