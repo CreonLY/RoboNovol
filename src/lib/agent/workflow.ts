@@ -610,6 +610,7 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
         projectId: project.id,
         idx,
         extract,
+        text,
       });
       extractSummary = extract.summary;
 

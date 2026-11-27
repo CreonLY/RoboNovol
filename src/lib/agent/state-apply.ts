@@ -34,6 +34,8 @@ export function applyChapterExtract(args: {
   projectId: string;
   idx: number;
   extract: ChapterExtract;
+  /** 正文原文。用于校验"这个角色是否真的出现了"——模型会虚报出场。 */
+  text: string;
 }): ApplyResult {
   const db = getDb();
   const ts = nowIso();
@@ -49,6 +51,14 @@ export function applyChapterExtract(args: {
     const row = byName.get(change.name);
     if (!row) {
       skipped.push(`人物不存在：${change.name}`);
+      continue;
+    }
+
+    // 确定性守卫：名字没出现在正文里，就不认这次"出场"。
+    // 真实踩过：模型给一个全章没出现的配角记了 last_seen。
+    // 代价是"通篇只用『他』指代"的角色会被漏记——按"宁可漏记"的原则接受。
+    if (!args.text.includes(change.name)) {
+      skipped.push(`正文未出现，已忽略：${change.name}`);
       continue;
     }
 
