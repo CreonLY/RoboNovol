@@ -63,6 +63,8 @@ export type AgentEvent =
   | { type: "decision"; action: "accept" | "rewrite" | "block"; reasons: string[] }
   /** 定向重写后的完整正文 */
   | { type: "revision"; text: string }
+  /** 低于硬下限后的定向扩写结果（met=false 表示扩写后仍不达标） */
+  | { type: "expanded"; text: string; words: number; met: boolean }
   /** 章末事实已写回（世界状态发生变化） */
   | {
       type: "state";

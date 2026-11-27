@@ -211,6 +211,23 @@ function build(
  *   breach → 写清违约代价 + 升级维度，且不得挪用别的约束的惩罚
  * obligations 为空（过渡章）时，仍然要求不得无代价越界。
  */
+/**
+ * 把章目标字数分解到每一拍。
+ *
+ * 为什么这么做：模型对"整章 3000 字"几乎没有执行力，对"这一拍写 500 字"有。
+ * 这是 L0 的核心——给局部目标，不给总量指标。单拍上限 800，下限 300。
+ */
+function beatBudgetLines(outline: ChapterOutline): string[] {
+  const n = Math.max(1, outline.beats.length);
+  const per = Math.min(800, Math.max(300, Math.round(outline.targetWords / n)));
+  const ceiling = Math.min(800, Math.round(per * 1.5));
+  const floor = Math.max(300, Math.round(per * 0.7));
+  return [
+    `- 每拍约 ${per} 字（可浮动 ${floor}~${ceiling} 字），全章合计约 ${per * n} 字`,
+    ...outline.beats.map((b, i) => `- beat${i + 1}（约 ${per} 字）：${b}`),
+  ];
+}
+
 function buildHardRequirements(state: StoryState, outline: ChapterOutline): string {
   const byId = new Map(state.constraints.map((c) => [c.id, c]));
 
@@ -244,7 +261,10 @@ function buildHardRequirements(state: StoryState, outline: ChapterOutline): stri
       ].join("\n");
 
   return [
-    `- 目标字数：约 ${outline.targetWords} 字`,
+    `- 目标字数：约 ${outline.targetWords} 字（这是硬指标，不是参考值）`,
+    "",
+    "【各拍字数配额】把总字数分解到每一拍——每一拍都要写够，不要前紧后松：",
+    ...beatBudgetLines(outline),
     "",
     "【本章义务】不可省略、不可后移、不可用一句话带过：",
     "",

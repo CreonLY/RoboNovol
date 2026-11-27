@@ -34,6 +34,7 @@ import {
 } from "./schemas";
 import { extractChapterState } from "./extract";
 import { applyChapterExtract } from "./state-apply";
+import { buildExpandMessages, expandChapter } from "./expand";
 import { finishRun, runStep, startRun } from "./loop";
 import type { Emit } from "./events";
 
@@ -410,6 +411,44 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
     }
 
     // ── Step 3：验收（先代码判定，再 LLM 判定） ──────────────────────────
+    // ── Step 2b：硬下限不足时强制扩写一次 ──────────────────────────────
+    // 下限是硬的：不足就补。上限是软的：写长一点不处理。
+    // 只做一次，不循环——循环扩写的结果一定是注水。
+    const minWords = manifest.defaults.targetWords.min;
+    const softMax = Math.round(manifest.defaults.targetWords.max * 1.2);
+    if (!stepDone(runId, "expand") && countWords(text) < minWords) {
+      const before = countWords(text);
+      const expanded = await runStep<string>({
+        runId,
+        seq: 2,
+        name: "expand",
+        emit,
+        fn: async (stepId) =>
+          expandChapter({
+            cfg,
+            messages: buildExpandMessages({
+              text,
+              outline: ol,
+              currentWords: before,
+              minWords,
+              maxWords: softMax,
+            }),
+            runId,
+            stepId,
+            signal,
+          }),
+      });
+
+      text = expanded;
+      const after = countWords(text);
+      upsertChapter({
+        projectId: project.id,
+        idx,
+        patch: { content: text, word_count: after, status: "drafted" },
+      });
+      emit({ type: "expanded", text, words: after, met: after >= minWords });
+    }
+
     let verdicts: Verdict[];
     if (resume.startAt <= 3) {
       verdicts = await runStep<Verdict[]>({

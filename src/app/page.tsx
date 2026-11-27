@@ -363,6 +363,10 @@ export default function Home() {
         setDraft(ev.text);
         log("已按校验结果定向重写");
         break;
+      case "expanded":
+        setDraft(ev.text);
+        log(`低于下限，已扩写至 ${ev.words} 字${ev.met ? "" : "（仍未达标）"}`);
+        break;
       case "state":
         setStateInfo({
           chars: ev.updatedCharacters,

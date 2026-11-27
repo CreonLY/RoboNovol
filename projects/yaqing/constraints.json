@@ -6,7 +6,7 @@
 
   // 全书默认值：被单条约束覆盖时以单条为准
   "defaults": {
-    "targetWords": { "min": 2000, "max": 3200 }
+    "targetWords": { "min": 2800, "max": 3200 }
   },
 
   "constraints": [
@@ -113,14 +113,14 @@
       "id": "word-range",
       "name": "单章字数",
       "scope": "chapter",
-      "statement": "单章正文 2000~3200 字（与 defaults 一致）",
+      "statement": "单章正文 2800~3200 字。下限是硬的（不足会强制扩写一次）；上限是软的（最多容忍 +20%）",
       "enforcement": {
         "type": "numeric_range",
         "field": "wordCount",
-        "min": 2000,
-        "max": 3200
+        "min": 2800,
+        "max": 3840
       },
-      "severity": "low",
+      "severity": "medium",
       "onViolation": "warn"
     },
 
