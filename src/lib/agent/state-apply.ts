@@ -19,6 +19,8 @@ export type ApplyResult = {
   updatedCharacters: number;
   updatedThreads: number;
   plantedThreads: number;
+  sceneFacts: number;
+  expired: number;
   skipped: string[];
 };
 
@@ -36,6 +38,8 @@ export function applyChapterExtract(args: {
   extract: ChapterExtract;
   /** 正文原文。用于校验"这个角色是否真的出现了"——模型会虚报出场。 */
   text: string;
+  /** 情境记忆存活章数 */
+  memoryTtl?: number;
 }): ApplyResult {
   const db = getDb();
   const ts = nowIso();
@@ -135,5 +139,52 @@ export function applyChapterExtract(args: {
     updatedThreads += 1;
   }
 
-  return { updatedCharacters, updatedThreads, plantedThreads, skipped };
+  // ── 情境记忆：写回 + 刷新 ────────────────────────────────────────────
+  let sceneFacts = 0;
+  for (const fact of args.extract.sceneFacts) {
+    const subject = fact.subject.trim();
+    const text = fact.text.trim();
+    if (!subject || !text) continue;
+
+    const existing = db
+      .prepare(
+        `SELECT id, hits FROM memory_items
+         WHERE project_id = ? AND scope = 'scene' AND subject = ? AND text = ?`,
+      )
+      .get(args.projectId, subject, text) as { id: string; hits: number } | undefined;
+
+    if (existing) {
+      // 再次被提到 → 续命并计数，命中两次就够格当"候选线索"
+      db.prepare(
+        `UPDATE memory_items
+         SET last_chapter = ?, hits = hits + 1, status = 'active', updated_at = ?
+         WHERE id = ?`,
+      ).run(args.idx, ts, existing.id);
+    } else {
+      db.prepare(
+        `INSERT INTO memory_items
+          (id, project_id, scope, subject, kind, text, first_chapter, last_chapter, hits, status, promoted_thread_id, updated_at)
+         VALUES (?, ?, 'scene', ?, 'fact', ?, ?, ?, 1, 'active', NULL, ?)`,
+      ).run(newId("mem"), args.projectId, subject, text, args.idx, args.idx, ts);
+    }
+    sceneFacts += 1;
+  }
+
+  // ── 过期清理：代码判定，不靠模型 ────────────────────────────────────
+  const ttl = args.memoryTtl ?? 3;
+  const expired = db
+    .prepare(
+      `UPDATE memory_items SET status = 'expired', updated_at = ?
+       WHERE project_id = ? AND status = 'active' AND hits < 2 AND (? - last_chapter) > ?`,
+    )
+    .run(ts, args.projectId, args.idx, ttl).changes;
+
+  return {
+    updatedCharacters,
+    updatedThreads,
+    plantedThreads,
+    sceneFacts,
+    expired: Number(expired),
+    skipped,
+  };
 }

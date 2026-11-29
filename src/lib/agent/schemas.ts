@@ -84,6 +84,25 @@ export const ChapterExtractSchema = z.object({
       }),
     )
     .default([]),
+
+  /**
+   * 情境事实：**不属于角色自身**、但最近几章需要"接得上"的东西。
+   *
+   * 判据：如果这条事实在角色离开后依然成立，它就不是角色状态。
+   *   ✅「棚屋门板外侧有一枚湿的泥手印」→ 场景事实
+   *   ✅「城内当夜戒严，巷口设了卡」→ 世界事实
+   *   ❌「沈砚左耳听不见」→ 那是角色属性，写进 characterChanges
+   */
+  sceneFacts: z
+    .array(
+      z.object({
+        /** 归属：地点名（棚屋、河滩）或「全城」这类范围 */
+        subject: z.string().min(1).max(12),
+        text: z.string().min(4).max(60),
+        evidence: z.string().min(4),
+      }),
+    )
+    .default([]),
 });
 
 export type ChapterExtract = z.infer<typeof ChapterExtractSchema>;

@@ -5,6 +5,7 @@ import {
   nowIso,
   type CharacterRow,
   type ChapterRow,
+  type MemoryItemRow,
   type ProjectRow,
   type ThreadRow,
 } from "../db";
@@ -105,6 +106,14 @@ function loadStoryState(projectId: string, nextIdx: number): StoryState {
 
   const manifest = loadManifest();
 
+  const memories = db
+    .prepare(
+      `SELECT * FROM memory_items
+       WHERE project_id = ? AND status = 'active' AND (? - last_chapter) <= ?
+       ORDER BY last_chapter DESC LIMIT 12`,
+    )
+    .all(projectId, nextIdx, manifest.defaults.memoryTtl) as MemoryItemRow[];
+
   const prev = db
     .prepare(
       `SELECT content FROM chapters
@@ -121,6 +130,7 @@ function loadStoryState(projectId: string, nextIdx: number): StoryState {
       manifest,
       characters.map((c) => c.name),
     ),
+    memories: memories.map((m) => ({ ...m })),
     previousTail: prev?.content ? prev.content.slice(-1600) : "",
     nextIdx,
   };
@@ -613,6 +623,7 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
         idx,
         extract,
         text,
+        memoryTtl: manifest.defaults.memoryTtl,
       });
       extractSummary = extract.summary;
 

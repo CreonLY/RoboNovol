@@ -30,6 +30,21 @@
 6. **stateDelta 只写会持续的东西**：位置、伤势、身份、持有的关键物件、当前处境。
    不写"他现在很生气"这类瞬时情绪。
 
+### 角色状态 vs 情境事实（最容易搞混的一条）
+
+判据只有一句：
+
+> **如果这条事实在角色离开后依然成立，它就不是角色状态。**
+
+| 原文 | 该放哪 | 为什么 |
+|---|---|---|
+| 他左耳闷着听不见 | `characterChanges.stateDelta` | 跟着人走 |
+| 门板外侧有一枚湿的泥手印 | `sceneFacts` | 他走了，手印还在 |
+| 他把钥匙缝进衣内 | `characterChanges.stateDelta` | 持有物跟着人走 |
+| 巷口设了卡，当夜戒严 | `sceneFacts` | 环境事实 |
+| 他决定先查钥匙来路 | `characterChanges.goalChange` | 动机跟着人走 |
+| 死者指缝里有半枚钥匙 | `threadChanges`（plant/advance） | 这是悬念，不是状态 |
+
 ## 三种线索动作
 
 | action | 含义 | 判定 |
@@ -71,6 +86,13 @@
       "note": "钥匙仍在沈砚手上，断口处有磨损",
       "evidence": "他把铃收进怀里，钥匙硌着肋骨"
     }
+  ],
+  "sceneFacts": [
+    {
+      "subject": "棚屋",
+      "text": "门板外侧有一枚湿的河滩泥右手印",
+      "evidence": "门板外侧那个泥手印是别人的右手"
+    }
   ]
 }
 ```
@@ -87,6 +109,8 @@
 | `evidence` | 必填，指向正文；不允许写"根据上下文推断" |
 | `threadTitle` | 已有线索逐字匹配；新伏笔才用 plant |
 | `action` | 只能是 advance / payoff / plant |
+| `sceneFacts[].subject` | ≤ 12 字，地点名或范围（棚屋 / 全城） |
+| `sceneFacts[].text` | ≤ 60 字，一句话说清是什么事实 |
 
 ## 自检
 

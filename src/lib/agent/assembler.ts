@@ -1,6 +1,6 @@
 import type { ChatMessage } from "../llm/gateway";
 import { estimateTokens } from "../llm/gateway";
-import type { CharacterRow, ProjectRow, ThreadRow } from "../db";
+import type { CharacterRow, MemoryItemRow, ProjectRow, ThreadRow } from "../db";
 import type { Constraint } from "../project/manifest";
 import type { ChapterIntent, ChapterOutline } from "./schemas";
 import { loadConstitution, loadDraftSkill, loadOutlineSkill } from "./prompts";
@@ -28,6 +28,8 @@ export type StoryState = {
   characters: CharacterRow[];
   openThreads: ThreadRow[];
   constraints: Constraint[];
+  /** 情境记忆：最近几章发生过、但还没升格成线索的事 */
+  memories: MemoryItemRow[];
   previousTail: string;
   nextIdx: number;
 };
@@ -120,6 +122,24 @@ export function renderConstraints(constraints: Constraint[]): string {
       return lines.join("\n");
     })
     .join("\n\n");
+}
+
+/**
+ * 情境记忆：最近几章的环境事实/关注点。
+ *
+ * 它的价值是"接得上"，不是"记得全"——所以只取最近若干条，并明确标注可能过期。
+ * 注入太多会把本章章纲稀释掉。
+ */
+function renderMemories(items: MemoryItemRow[], currentIdx: number): string {
+  if (items.length === 0) return "";
+  return items
+    .slice(0, 8)
+    .map((m) => {
+      const age = currentIdx - m.last_chapter;
+      const when = age <= 1 ? "刚发生" : `${age} 章前`;
+      return `- [${m.subject}] ${m.text}（${when}）`;
+    })
+    .join("\n");
 }
 
 function renderThreads(threads: ThreadRow[], nextIdx: number): string {
@@ -335,6 +355,11 @@ export function assembleOutlineContext(
     { name: "人物档案", content: renderCharacters(state.characters) },
     { name: "未回收线索", content: renderThreads(state.openThreads, state.nextIdx) },
     {
+      name: "近期情境（可能已过期，仅供连续性参考）",
+      content: renderMemories(state.memories, state.nextIdx),
+      optional: true,
+    },
+    {
       name: "前文结尾",
       content: state.previousTail
         ? clip(state.previousTail, 1200)
@@ -398,6 +423,11 @@ export function assembleDraftContext(
       optional: true,
     },
     { name: "人物档案（注意每个人的「不知道」）", content: renderCharacters(state.characters) },
+    {
+      name: "近期情境（环境事实，可能已过期）",
+      content: renderMemories(state.memories, state.nextIdx),
+      optional: true,
+    },
     ...(relevantThreads.length
       ? [
           {

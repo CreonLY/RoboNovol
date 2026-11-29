@@ -614,4 +614,73 @@ UI：角色面板 / 势力钟 / 线索看板 / 区域图 / 事件流
 - ❌ 用参与度当排序的唯一依据 → 刚退场的重要角色会沉底；应配合 `cast_status` 人工标记。
 - ❌ 把 `offscreen` 事件当既成事实写进正文 → 必须经由章纲显式引用，否则等于宇宙自己编剧情。
 
+### 13.8 三层记忆：属性 / 情境 / 长期
+
+把"角色的状态"当成一个 JSON 口袋往里塞，会得到两个坏结果：**无限膨胀** 与 **归属错位**。
+
+真实案例：第 3 章把「门板外侧有一枚湿的河滩泥右手印」写进了 `沈砚.state`。
+它不是沈砚的属性——沈砚离开棚屋之后，这枚手印仍然在世界里。
+
+三层模型：
+
+| 层 | 存储 | 生命周期 | 例子 |
+|---|---|---|---|
+| **属性** | `characters.state` | 长期，被覆盖 | 左耳失聪、持有物、住处、当前目标 |
+| **情境** | `memory_items` | **TTL 2~3 章** | 门板泥手印、门槛积水、当夜有差役来过 |
+| **长期** | `threads` | 到回收 | 半枚铜钥匙、十年前封河 |
+
+**判据（写进抽取 SKILL）**：
+
+> 如果这条事实在角色离开后依然成立，它就不是角色状态。
+
+#### 表结构
+
+```sql
+CREATE TABLE memory_items (
+  id                 TEXT PRIMARY KEY,
+  project_id         TEXT NOT NULL,
+  scope              TEXT NOT NULL,   -- scene | character
+  subject            TEXT NOT NULL,   -- 地点名 / 角色名
+  kind               TEXT NOT NULL,   -- fact | focus
+  text               TEXT NOT NULL,
+  first_chapter      INTEGER NOT NULL,
+  last_chapter       INTEGER NOT NULL,
+  hits               INTEGER NOT NULL DEFAULT 1,
+  status             TEXT NOT NULL DEFAULT 'active', -- active | candidate | promoted | expired
+  promoted_thread_id TEXT,
+  updated_at         TEXT NOT NULL
+);
+```
+
+`scope=scene` 的 `subject` 是地点（棚屋、河滩）；`scope=character` 的 `subject` 是角色名，用于"当前关注"这类动机层信息。
+
+#### 过期与升格：代码判定
+
+```
+过期    ：current - last_chapter > ttl（默认 3）且 hits < 2  → status=expired
+刷新    ：本章抽取再次命中同一 (scope, subject, text) → last_chapter=current, hits+=1
+升格候选：hits >= 2 且跨越 >= 2 章 → status=candidate（只打标）
+升格    ：作者确认后写入 threads（status=promoted, promoted_thread_id=…）
+```
+
+**升格必须由人确认。** 自动升格会产生垃圾线索——第 2 章那 9 条整句伏笔就是"自动生成线索"的产物。代码只负责标记候选。
+
+#### 注入策略
+
+不注入全部。规则：
+
+- 只取 `status='active'` 且 `current - last_chapter <= ttl`
+- `scope=scene` 按 `subject` 匹配本章场景/出场角色；`scope=character` 按出场角色匹配
+- 最多 8 条，按 `last_chapter` 倒序
+- 在上下文中单独成段，标注"可能已过期，仅供连续性参考"
+
+注入过多会把当前章纲稀释掉——情境记忆的价值在于"接得上"，不在于"记得全"。
+
+#### 反模式
+
+- ❌ 把世界事实挂在角色身上 → 多角色同场会重复，角色离场后仍然污染他的状态
+- ❌ 抽取时顺手把过期项写回 → 记忆只会越滚越大
+- ❌ 自动升格线索 → 线索库变垃圾场
+- ❌ 把 `focus` 和 `fact` 混为一谈 → 动机该跟着人走，事实该跟着场景走
+
 

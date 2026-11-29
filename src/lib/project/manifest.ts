@@ -77,8 +77,10 @@ export const ProjectManifestSchema = z
     defaults: z
       .object({
         targetWords: z.object({ min: z.number().int(), max: z.number().int() }),
+        /** 情境记忆的存活章数：超过且未被再次提到就过期 */
+        memoryTtl: z.number().int().min(1).max(10).default(3),
       })
-      .default({ targetWords: { min: 2000, max: 3200 } }),
+      .default({ targetWords: { min: 2000, max: 3200 }, memoryTtl: 3 }),
     constraints: z.array(ConstraintSchema).min(1),
   })
   .superRefine((m, ctx) => {

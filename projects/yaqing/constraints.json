@@ -6,7 +6,8 @@
 
   // 全书默认值：被单条约束覆盖时以单条为准
   "defaults": {
-    "targetWords": { "min": 2800, "max": 3200 }
+    "targetWords": { "min": 2800, "max": 3200 },
+    "memoryTtl": 3
   },
 
   "constraints": [

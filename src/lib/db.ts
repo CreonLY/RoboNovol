@@ -77,6 +77,24 @@ CREATE TABLE IF NOT EXISTS chapters (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_chapters_project_idx ON chapters(project_id, idx);
 
+-- 情境记忆：不属于角色自身、但需要在最近几章里"接得上"的事实。
+-- 与 characters.state 的分界线：角色离开后依然成立的事实 → 放这里。
+CREATE TABLE IF NOT EXISTS memory_items (
+  id                 TEXT PRIMARY KEY,
+  project_id         TEXT NOT NULL,
+  scope              TEXT NOT NULL DEFAULT 'scene',
+  subject            TEXT NOT NULL DEFAULT '',
+  kind               TEXT NOT NULL DEFAULT 'fact',
+  text               TEXT NOT NULL,
+  first_chapter      INTEGER NOT NULL,
+  last_chapter       INTEGER NOT NULL,
+  hits               INTEGER NOT NULL DEFAULT 1,
+  status             TEXT NOT NULL DEFAULT 'active',
+  promoted_thread_id TEXT,
+  updated_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memory_project ON memory_items(project_id, status, last_chapter);
+
 -- Run = 一次任务实例（类比一个数据库事务上下文）
 CREATE TABLE IF NOT EXISTS runs (
   id          TEXT PRIMARY KEY,
@@ -213,6 +231,21 @@ export type ThreadRow = {
   planned_payoff_ch: number | null;
   actual_payoff_ch: number | null;
   status: string;
+  updated_at: string;
+};
+
+export type MemoryItemRow = {
+  id: string;
+  project_id: string;
+  scope: string;
+  subject: string;
+  kind: string;
+  text: string;
+  first_chapter: number;
+  last_chapter: number;
+  hits: number;
+  status: string;
+  promoted_thread_id: string | null;
   updated_at: string;
 };
 

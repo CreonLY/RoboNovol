@@ -112,7 +112,14 @@ export default function Home() {
   >([]);
   const [decision, setDecision] = useState("");
   const [stateInfo, setStateInfo] = useState<
-    { chars: number; threads: number; planted: number; skipped: string[] } | null
+    {
+      chars: number;
+      threads: number;
+      planted: number;
+      sceneFacts: number;
+      expired: number;
+      skipped: string[];
+    } | null
   >(null);
   const [tab, setTab] = useState<"draft" | "outline" | "verify" | "context" | "log">("draft");
   const [notice, setNotice] = useState("");
@@ -372,10 +379,13 @@ export default function Home() {
           chars: ev.updatedCharacters,
           threads: ev.updatedThreads,
           planted: ev.plantedThreads,
+          sceneFacts: ev.sceneFacts,
+          expired: ev.expired,
           skipped: ev.skipped,
         });
         log(
-          `状态写回：人物 ${ev.updatedCharacters}、线索 ${ev.updatedThreads}、新伏笔 ${ev.plantedThreads}` +
+          `状态写回：人物 ${ev.updatedCharacters}、线索 ${ev.updatedThreads}、新伏笔 ${ev.plantedThreads}、情境 ${ev.sceneFacts}` +
+            (ev.expired ? `、过期 ${ev.expired}` : "") +
             (ev.skipped.length ? `（跳过 ${ev.skipped.length}）` : ""),
         );
         break;
@@ -749,7 +759,8 @@ export default function Home() {
                   <div style={{ marginTop: 12, borderTop: "1px solid var(--border)", paddingTop: 10 }}>
                     <div className="hint">
                       状态写回：人物 {stateInfo.chars} · 线索 {stateInfo.threads} · 新伏笔{" "}
-                      {stateInfo.planted}
+                      {stateInfo.planted} · 情境 {stateInfo.sceneFacts}
+                      {stateInfo.expired > 0 ? ` · 过期 ${stateInfo.expired}` : ""}
                     </div>
                     {stateInfo.skipped.length > 0 && (
                       <div className="hint" style={{ color: "var(--warn)" }}>

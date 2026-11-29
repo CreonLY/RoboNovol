@@ -71,6 +71,8 @@ export type AgentEvent =
       updatedCharacters: number;
       updatedThreads: number;
       plantedThreads: number;
+      sceneFacts: number;
+      expired: number;
       skipped: string[];
     }
   | {
