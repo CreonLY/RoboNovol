@@ -67,7 +67,7 @@
 | `beats` | 4~7 条；含 `breach` 义务时建议 ≥ 5 条（给违约与代价各留一拍） |
 | `characters` | 只能来自人物档案 |
 | `threadsToPlant` | **每条 ≤ 20 字，一章最多 3 条**。标题是钩子（"半枚铜钥匙"），不是摘要 |
-| `threadsToPayoff` | 逐字匹配已有线索标题 |
+| `threadsToPayoff` | 逐字匹配已有线索标题；**找不到匹配就留空数组，不要编造标题** |
 | `targetWords` | 落在 `constraints.json` 的 `defaults.targetWords` 区间内 |
 | `obligations[].constraintId` | 必须是约束表里已有的 id，**不得发明** |
 | `obligations[].plan` | ≥ 8 字，画面级，不许写"他付出了代价" |

@@ -29,6 +29,7 @@ import { assembleDraftContext, assembleOutlineContext, type StoryState } from ".
 import {
   ChapterIntentSchema,
   buildChapterOutlineSchema,
+  normalizeTitle,
   type ChapterExtract,
   type ChapterIntent,
   type ChapterOutline,
@@ -213,14 +214,22 @@ function applyThreads(projectId: string, idx: number, outline: ChapterOutline): 
     ).run(newId("th"), projectId, t, `第 ${idx} 章埋设`, idx, ts);
   }
 
-  for (const title of outline.threadsToPayoff) {
-    const t = title.trim();
-    if (!t) continue;
-    // 精确匹配标题；匹配不到就静默跳过——宁可漏记，也不要凭模糊匹配写错状态
+  // 回收：用归一化后的标题匹配。旧数据里有带「」的标题，也有 active 状态的线，
+  // 所以按 id 更新而不是按裸标题做 SQL 匹配。
+  const open = db
+    .prepare(
+      `SELECT id, title FROM threads
+       WHERE project_id = ? AND status IN ('open', 'active', 'dormant')`,
+    )
+    .all(projectId) as { id: string; title: string }[];
+  const byNorm = new Map(open.map((t) => [normalizeTitle(t.title), t.id]));
+
+  for (const raw of outline.threadsToPayoff) {
+    const id = byNorm.get(normalizeTitle(raw));
+    if (!id) continue; // 匹配不到就静默跳过——宁可漏记，也不能写错状态
     db.prepare(
-      `UPDATE threads SET status = 'paid', actual_payoff_ch = ?, updated_at = ?
-       WHERE project_id = ? AND title = ? AND status = 'open'`,
-    ).run(idx, ts, projectId, t);
+      `UPDATE threads SET status = 'paid', actual_payoff_ch = ?, updated_at = ? WHERE id = ?`,
+    ).run(idx, ts, id);
   }
 }
 
@@ -327,7 +336,12 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
           const res = await callStructured({
             cfg,
             messages: ctx.messages,
-            schema: buildChapterOutlineSchema({ intent, manifest }),
+            schema: buildChapterOutlineSchema({
+              intent,
+              manifest,
+              characterNames: state.characters.map((c) => c.name),
+              threadTitles: state.openThreads.map((t) => t.title),
+            }),
             runId,
             stepId,
             signal,
@@ -350,7 +364,8 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
           status: "outlined",
         },
       });
-      applyThreads(project.id, idx, produced);
+      // 线索的落库刻意推迟到"章节被接受"之后（见 Step 6 前）。
+      // 否则被 block 的章节会在线索表里留下幽灵伏笔。
       emit({ type: "outline", data: produced, chapterId });
     }
     const ol = outline;
@@ -601,6 +616,9 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
     // 被 block 的章节不进状态：内容没被认可，就不该污染世界状态。
     let extractSummary = "";
     if (finalDecision !== "block" && !stepDone(runId, "extract")) {
+      // 线索同理：章纲声明的新埋伏笔/回收，只有章节被接受才落库。
+      applyThreads(project.id, idx, ol);
+
       const extract = await runStep<ChapterExtract>({
         runId,
         seq: 6,

@@ -36,6 +36,21 @@ export const ObligationSchema = z.object({
 export type Obligation = z.infer<typeof ObligationSchema>;
 
 /**
+ * 标题归一化：去掉外层的引号/括号/空白，便于"逐字匹配"。
+ *
+ * 真实踩过：上下文里线索渲染成「半枚铜钥匙」，模型回收时把「」一起抄了进来，
+ * 精确匹配全部失败——这是**渲染格式诱导**的契约违约，不是模型看不懂。
+ */
+export function normalizeTitle(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^[「『"'《【\[]+/, "")
+    .replace(/[」』"'》】\]]+$/, "")
+    .replace(/\s+/g, "")
+    .trim();
+}
+
+/**
  * 章末事实抽取契约。
  *
  * 这是"世界状态"的唯一写入入口，所以设计得很保守：
@@ -148,9 +163,13 @@ export type ChapterOutline = z.infer<typeof OutlineObject>;
 export const buildChapterOutlineSchema = (args: {
   intent: ChapterIntent;
   manifest: ProjectManifest;
+  /** 已建档角色名。给了就在章纲阶段校验引用，而不是等到验收。 */
+  characterNames?: string[];
+  /** 可在本章回收的线索标题。同上。 */
+  threadTitles?: string[];
 }) =>
   OutlineObject.superRefine((val, ctx) => {
-    const { intent, manifest } = args;
+    const { intent, manifest, characterNames, threadTitles } = args;
     const byId = new Map<string, Constraint>(manifest.constraints.map((c) => [c.id, c]));
 
     // 1) id 不得重复
@@ -230,5 +249,35 @@ export const buildChapterOutlineSchema = (args: {
         path: ["targetWords"],
         message: `targetWords 必须在 ${min}~${max} 之间（见 constraints.json 的 defaults）`,
       });
+    }
+
+    // 7) 引用校验前移：章纲阶段就挡掉不存在的角色与线索
+    //    守则：能在"生成该产物"的阶段校验，就不要拖到"验收"阶段——
+    //    前者会触发契约自修复，后者只会把整章判死。
+    if (characterNames && characterNames.length > 0) {
+      for (const name of val.characters) {
+        if (!characterNames.includes(name)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["characters"],
+            message: `角色「${name}」未建档。可用：${characterNames.join(" / ")}。不要发明角色。`,
+          });
+        }
+      }
+    }
+
+    if (threadTitles && val.threadsToPayoff.length > 0) {
+      const normalized = new Map(threadTitles.map((t) => [normalizeTitle(t), t]));
+      for (const raw of val.threadsToPayoff) {
+        if (!normalized.has(normalizeTitle(raw))) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["threadsToPayoff"],
+            message:
+              `线索「${raw}」不存在，必须逐字匹配（不要加引号或括号）。可用：` +
+              `${threadTitles.join(" / ")}。如果找不到匹配，就把 threadsToPayoff 留成空数组，不要编造标题。`,
+          });
+        }
+      }
     }
   });

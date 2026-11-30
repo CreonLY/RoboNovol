@@ -74,6 +74,8 @@ export async function critiqueWithLLM(args: {
         "- pass：正文确实满足\n" +
         "- fail：明确违反或未兑现\n" +
         "- unclear：正文信息不足，无法判断（不要因为拿不准就给 pass）\n" +
+        "**每条约束只能输出一条 verdict。** 如果同一约束在正文不同位置表现不一致，" +
+        "取最严重的那一条，并在 why 里说明是哪一处。\n" +
         "evidence 必须引用正文原句或明确指出「未出现」。span 写大致位置（如「第 3~5 段」）。\n" +
         "只输出 JSON，不要 markdown。",
     },
@@ -106,10 +108,19 @@ export async function critiqueWithLLM(args: {
     signal: args.signal,
   });
 
-  return res.data.verdicts.map((v) => ({
-    ...v,
-    source: "llm" as const,
-  }));
+  // 去重：同一条约束只保留最严重的判定（fail > unclear > pass）。
+  // 真实踩过：模型对同一条约束返回了 fail 和 pass 各一条，导致决策在 rewrite/block 之间反复。
+  const rank: Record<string, number> = { pass: 0, unclear: 1, fail: 2 };
+  const canonical = new Map<string, Verdict>();
+  for (const v of res.data.verdicts) {
+    const mapped: Verdict = { ...v, source: "llm" as const };
+    const prev = canonical.get(v.constraintId);
+    if (!prev || rank[v.status] > rank[prev.status]) {
+      canonical.set(v.constraintId, mapped);
+    }
+  }
+
+  return [...canonical.values()];
 }
 
 /** 定向重写的提示词：只修被判 fail 的部分，别把写对的一起改坏。 */

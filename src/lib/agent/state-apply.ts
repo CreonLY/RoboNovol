@@ -1,5 +1,5 @@
 import { getDb, newId, nowIso, type CharacterRow, type ThreadRow } from "../db";
-import type { ChapterExtract } from "./schemas";
+import { normalizeTitle, type ChapterExtract } from "./schemas";
 
 /**
  * 章末事实写回（Reflector 段）。
@@ -95,31 +95,32 @@ export function applyChapterExtract(args: {
   const threads = db
     .prepare("SELECT * FROM threads WHERE project_id = ?")
     .all(args.projectId) as ThreadRow[];
-  const byTitle = new Map(threads.map((t) => [t.title, t]));
+  const byTitle = new Map(threads.map((t) => [normalizeTitle(t.title), t]));
 
   let updatedThreads = 0;
   let plantedThreads = 0;
 
   for (const change of args.extract.threadChanges) {
-    const title = change.threadTitle.trim();
-    if (!title) continue;
+    const raw = change.threadTitle.trim();
+    if (!raw) continue;
+    const key = normalizeTitle(raw);
 
     if (change.action === "plant") {
-      if (byTitle.has(title)) {
-        skipped.push(`伏笔已存在，改用 advance：${title}`);
+      if (byTitle.has(key)) {
+        skipped.push(`伏笔已存在，改用 advance：${raw}`);
         continue;
       }
       db.prepare(
         `INSERT INTO threads (id, project_id, type, title, detail, planted_chapter, planned_payoff_ch, actual_payoff_ch, status, updated_at)
          VALUES (?, ?, 'foreshadow', ?, ?, ?, NULL, NULL, 'open', ?)`,
-      ).run(newId("th"), args.projectId, title, change.note || `第 ${args.idx} 章埋设`, args.idx, ts);
+      ).run(newId("th"), args.projectId, raw, change.note || `第 ${args.idx} 章埋设`, args.idx, ts);
       plantedThreads += 1;
       continue;
     }
 
-    const row = byTitle.get(title);
+    const row = byTitle.get(key);
     if (!row) {
-      skipped.push(`线索不存在：${title}`);
+      skipped.push(`线索不存在：${raw}`);
       continue;
     }
 

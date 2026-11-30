@@ -155,7 +155,7 @@ function renderThreads(threads: ThreadRow[], nextIdx: number): string {
       ]
         .filter(Boolean)
         .join(" / ");
-      return `- ${overdue}「${t.title}」（${meta}）${t.detail ? `：${t.detail}` : ""}`;
+      return `- ${overdue}${t.title}（${meta}）${t.detail ? `：${t.detail}` : ""}`;
     })
     .join("\n");
 }
