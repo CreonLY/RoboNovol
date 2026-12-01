@@ -6,7 +6,9 @@ import {
   nowIso,
   type CharacterRow,
   type MemoryItemRow,
+  type ThreadRow,
 } from "@/lib/db";
+import { recordEdit } from "@/lib/state-audit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -77,16 +79,40 @@ export async function POST(req: Request) {
       ts,
       row.id,
     );
+
+    recordEdit({
+      projectId: project.id,
+      targetType: "character",
+      targetId: row.id,
+      action: "update-character",
+      before: { goal: row.goal, knows: JSON.parse(row.knows), state: JSON.parse(row.state) },
+      after: {
+        goal: body.goal ?? row.goal,
+        knows: body.knows ?? JSON.parse(row.knows),
+        state: body.state ?? JSON.parse(row.state),
+      },
+    });
+
     return Response.json({ ok: true });
   }
 
   if (body.action === "delete-thread") {
     // 硬删除。线索没有"回收站"——如果只是不想看，应该把它标成 paid 或 dormant。
-    const r = db
-      .prepare("DELETE FROM threads WHERE id = ? AND project_id = ?")
-      .run(body.id, project.id);
-    if (r.changes === 0) return Response.json({ error: "线索不存在" }, { status: 404 });
-    return Response.json({ ok: true, deleted: Number(r.changes) });
+    const row = db
+      .prepare("SELECT * FROM threads WHERE id = ? AND project_id = ?")
+      .get(body.id, project.id) as ThreadRow | undefined;
+    if (!row) return Response.json({ error: "线索不存在" }, { status: 404 });
+
+    db.prepare("DELETE FROM threads WHERE id = ?").run(row.id);
+    recordEdit({
+      projectId: project.id,
+      targetType: "thread",
+      targetId: row.id,
+      action: "delete-thread",
+      before: { title: row.title, status: row.status, planted: row.planted_chapter },
+      after: null,
+    });
+    return Response.json({ ok: true, deleted: 1 });
   }
 
   if (body.action === "promote-memory") {
@@ -110,16 +136,35 @@ export async function POST(req: Request) {
        WHERE id = ?`,
     ).run(threadId, ts, mem.id);
 
+    recordEdit({
+      projectId: project.id,
+      targetType: "memory",
+      targetId: mem.id,
+      action: "promote-memory",
+      before: { text: mem.text, status: mem.status },
+      after: { threadId, title },
+    });
+
     return Response.json({ ok: true, threadId });
   }
 
   // discard-memory
-  const r = db
-    .prepare(
-      `UPDATE memory_items SET status = 'expired', updated_at = ?
-       WHERE id = ? AND project_id = ? AND status = 'active'`,
-    )
-    .run(ts, body.id, project.id);
-  if (r.changes === 0) return Response.json({ error: "情境记忆不存在或已失效" }, { status: 404 });
+  const memRow = db
+    .prepare("SELECT * FROM memory_items WHERE id = ? AND project_id = ? AND status = 'active'")
+    .get(body.id, project.id) as MemoryItemRow | undefined;
+  if (!memRow) return Response.json({ error: "情境记忆不存在或已失效" }, { status: 404 });
+
+  db.prepare("UPDATE memory_items SET status = 'expired', updated_at = ? WHERE id = ?").run(
+    ts,
+    memRow.id,
+  );
+  recordEdit({
+    projectId: project.id,
+    targetType: "memory",
+    targetId: memRow.id,
+    action: "discard-memory",
+    before: { text: memRow.text, status: memRow.status },
+    after: { status: "expired" },
+  });
   return Response.json({ ok: true });
 }

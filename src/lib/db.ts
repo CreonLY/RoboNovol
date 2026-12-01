@@ -95,6 +95,20 @@ CREATE TABLE IF NOT EXISTS memory_items (
 );
 CREATE INDEX IF NOT EXISTS idx_memory_project ON memory_items(project_id, status, last_chapter);
 
+-- 人工改动的审计：谁在什么时候把什么从什么改成了什么。
+-- 系统自己能重跑，人改的东西重跑不回来——所以人改必须有账。
+CREATE TABLE IF NOT EXISTS state_edits (
+  id          TEXT PRIMARY KEY,
+  project_id  TEXT NOT NULL,
+  target_type TEXT NOT NULL,   -- character | thread | memory
+  target_id   TEXT NOT NULL,
+  action      TEXT NOT NULL,   -- update-character | delete-thread | promote-memory | discard-memory
+  before      TEXT NOT NULL DEFAULT '{}',
+  after       TEXT NOT NULL DEFAULT '{}',
+  created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_state_edits_project ON state_edits(project_id, created_at);
+
 -- Run = 一次任务实例（类比一个数据库事务上下文）
 CREATE TABLE IF NOT EXISTS runs (
   id          TEXT PRIMARY KEY,
@@ -162,6 +176,15 @@ export function getDb(): DatabaseSync {
   // 只加列、不删列、不改类型——破坏性变更走显式迁移脚本。
   ensureColumn(db, "characters", "last_seen_chapter", "INTEGER");
   ensureColumn(db, "chapters", "summary", "TEXT NOT NULL DEFAULT ''");
+  // 阶段 1/2：Story Bible 与卷纲
+  ensureColumn(db, "projects", "theme", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "projects", "reading_experience", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "projects", "highlights", "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, "projects", "bible_status", "TEXT NOT NULL DEFAULT 'empty'");
+  // 访谈中的工作副本：每轮对话都要落盘，否则关掉页面角色草案就丢了
+  ensureColumn(db, "projects", "bible_draft", "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, "projects", "volume_outline", "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, "projects", "volume_status", "TEXT NOT NULL DEFAULT 'empty'");
 
   globalThis.__novelHelperDb = db;
   return db;
@@ -203,6 +226,13 @@ export type ProjectRow = {
   premise: string;
   style_sample: string;
   genre: string;
+  theme: string;
+  reading_experience: string;
+  highlights: string;
+  bible_status: string;
+  bible_draft: string;
+  volume_outline: string;
+  volume_status: string;
   created_at: string;
   updated_at: string;
 };
@@ -232,6 +262,17 @@ export type ThreadRow = {
   actual_payoff_ch: number | null;
   status: string;
   updated_at: string;
+};
+
+export type StateEditRow = {
+  id: string;
+  project_id: string;
+  target_type: string;
+  target_id: string;
+  action: string;
+  before: string;
+  after: string;
+  created_at: string;
 };
 
 export type MemoryItemRow = {

@@ -52,6 +52,13 @@ export async function GET() {
     )
     .all(project.id) as MemoryItemRow[];
 
+  const recentEdits = db
+    .prepare(
+      `SELECT action, target_type, created_at FROM state_edits
+       WHERE project_id = ? ORDER BY created_at DESC LIMIT 8`,
+    )
+    .all(project.id) as { action: string; target_type: string; created_at: string }[];
+
   return Response.json({
     currentChapter,
     characters: characters.map((c) => {
@@ -94,5 +101,6 @@ export async function GET() {
       // 只做标记，不自动建线索——自动升格会生产垃圾线索（真实踩过）。
       candidate: m.hits >= 2 && m.last_chapter > m.first_chapter,
     })),
+    recentEdits,
   });
 }

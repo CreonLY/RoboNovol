@@ -78,6 +78,7 @@ type WorldState = {
     hits: number;
     candidate: boolean;
   }[];
+  recentEdits: { action: string; target_type: string; created_at: string }[];
 };
 
 const DEFAULT_CFG: PublicCfg = {
@@ -526,6 +527,9 @@ export default function Home() {
         <h1>NovelHelper</h1>
         <span className="sub">分层上下文 · 故事状态机 · 契约校验</span>
         <span className="spacer" />
+        <a className="btn" href="/bible">
+          故事设定
+        </a>
         <span className={"badge " + (cfg.hasApiKey ? "ok" : "warn")}>
           {cfg.hasApiKey ? `模型已配置 ${cfg.apiKeyHint}` : "模型未配置"}
         </span>
@@ -1123,6 +1127,17 @@ export default function Home() {
                 </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {world && world.recentEdits.length > 0 && (
+          <div style={{ marginTop: 12, borderTop: "1px solid var(--border)", paddingTop: 8 }}>
+            <span className="hint">最近人工修改：</span>
+            <span className="hint" style={{ color: "var(--text)" }}>
+              {world.recentEdits
+                .map((e) => `${e.action}(${e.target_type}) ${e.created_at.slice(5, 16).replace("T", " ")}`)
+                .join(" · ")}
+            </span>
           </div>
         )}
       </section>

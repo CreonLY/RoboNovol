@@ -1,0 +1,140 @@
+import { z } from "zod";
+import { loadModelConfig } from "@/lib/config";
+import {
+  BibleDraftSchema,
+  buildVolumeOutline,
+  confirmBible,
+  interviewTurn,
+  loadBible,
+  loadVolumes,
+  saveBibleDraft,
+  saveVolumes,
+  currentProject,
+} from "@/lib/story/bible";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const BodySchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("chat"),
+    message: z.string().min(1).max(2000),
+    history: z
+      .array(
+        z.object({
+          role: z.enum(["user", "assistant"]),
+          content: z.string().max(4000),
+        }),
+      )
+      .max(40)
+      .default([]),
+  }),
+  z.object({ action: z.literal("save"), bible: BibleDraftSchema }),
+  z.object({ action: z.literal("confirm-bible") }),
+  z.object({ action: z.literal("generate-volumes") }),
+  z.object({ action: z.literal("confirm-volumes") }),
+]);
+
+function snapshot() {
+  const project = currentProject();
+  return {
+    status: {
+      bible: project.bible_status,
+      volumes: project.volume_status,
+    },
+    bible: loadBible(project),
+    volumes: loadVolumes(project),
+    project: {
+      title: project.title,
+      genre: project.genre,
+      premise: project.premise,
+    },
+  };
+}
+
+export async function GET() {
+  return Response.json(snapshot());
+}
+
+export async function POST(req: Request) {
+  let raw: unknown;
+  try {
+    raw = await req.json();
+  } catch {
+    return Response.json({ error: "请求体不是合法 JSON" }, { status: 400 });
+  }
+
+  const parsed = BodySchema.safeParse(raw);
+  if (!parsed.success) {
+    return Response.json(
+      {
+        error: "参数校验失败",
+        issues: parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`),
+      },
+      { status: 422 },
+    );
+  }
+
+  const cfg = loadModelConfig();
+  const project = currentProject();
+  const body = parsed.data;
+
+  try {
+    if (body.action === "chat") {
+      const current = loadBible(project);
+      const result = await interviewTurn({
+        cfg,
+        history: body.history,
+        current,
+        message: body.message,
+      });
+      // 每轮都落盘：关掉页面不丢
+      saveBibleDraft(project.id, result.bible);
+      return Response.json({
+        reply: result.reply,
+        bible: result.bible,
+        missing: result.missing,
+        readyToConfirm: result.readyToConfirm,
+        status: snapshot().status,
+      });
+    }
+
+    if (body.action === "save") {
+      saveBibleDraft(project.id, body.bible);
+      return Response.json({ ok: true, ...snapshot() });
+    }
+
+    if (body.action === "confirm-bible") {
+      const draft = loadBible(project);
+      if (!draft.premise.trim() || draft.mainCharacters.length === 0) {
+        return Response.json(
+          { error: "至少要有核心设定和一个主要角色才能确认" },
+          { status: 409 },
+        );
+      }
+      confirmBible(project.id, draft);
+      return Response.json({ ok: true, ...snapshot() });
+    }
+
+    if (body.action === "generate-volumes") {
+      const bible = loadBible(project);
+      if (project.bible_status !== "confirmed") {
+        return Response.json({ error: "请先确认 Story Bible" }, { status: 409 });
+      }
+      const outline = await buildVolumeOutline({ cfg, bible });
+      saveVolumes(project.id, outline, false);
+      return Response.json({ ok: true, ...snapshot() });
+    }
+
+    // confirm-volumes
+    const outline = loadVolumes(project);
+    if (!outline) return Response.json({ error: "还没有卷纲" }, { status: 409 });
+    saveVolumes(project.id, outline, true);
+    return Response.json({ ok: true, ...snapshot() });
+  } catch (err) {
+    return Response.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      { status: 500 },
+    );
+  }
+}
