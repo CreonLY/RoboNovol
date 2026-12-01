@@ -46,6 +46,38 @@ type StepView = {
 
 type LogLine = { t: string; text: string };
 
+type WorldState = {
+  currentChapter: number;
+  characters: {
+    id: string;
+    name: string;
+    role: string;
+    goal: string;
+    state: Record<string, unknown>;
+    knows: string[];
+    lastSeenChapter: number | null;
+    freshness: "active" | "cooling" | "absent";
+  }[];
+  threads: {
+    id: string;
+    title: string;
+    status: string;
+    plantedChapter: number | null;
+    plannedPayoffChapter: number | null;
+    actualPayoffChapter: number | null;
+    overdue: boolean;
+    detail: string;
+  }[];
+  memories: {
+    id: string;
+    subject: string;
+    text: string;
+    lastChapter: number;
+    age: number;
+    hits: number;
+  }[];
+};
+
 const DEFAULT_CFG: PublicCfg = {
   baseUrl: "https://api.deepseek.com/v1",
   model: "deepseek-chat",
@@ -98,6 +130,17 @@ export default function Home() {
   const [policy, setPolicy] = useState<"auto" | "none" | "must">("auto");
   const [intentIds, setIntentIds] = useState("");
   const [resumeId, setResumeId] = useState("");
+  const [world, setWorld] = useState<WorldState | null>(null);
+
+  const loadWorld = useCallback(async () => {
+    try {
+      const res = await fetch("/api/state");
+      if (!res.ok) return;
+      setWorld((await res.json()) as WorldState);
+    } catch {
+      // 面板加载失败不影响主流程
+    }
+  }, []);
 
   const [running, setRunning] = useState(false);
   const [steps, setSteps] = useState<StepView[]>([]);
@@ -149,6 +192,10 @@ export default function Home() {
       }
     })();
   }, [log]);
+
+  useEffect(() => {
+    void loadWorld();
+  }, [loadWorld]);
 
   useEffect(() => {
     const el = draftRef.current;
@@ -398,6 +445,7 @@ export default function Home() {
       case "done":
         log(`完成：${ev.words} 字`);
         setNotice(`第 ${ev.chapterIdx} 章已生成，共 ${ev.words} 字`);
+        void loadWorld();
         break;
       case "error":
         log(`错误：${ev.message}`);
@@ -807,6 +855,100 @@ export default function Home() {
           </section>
         </div>
       </div>
+
+      {/* ── 世界状态（只读投影） ─────────────────────────────────── */}
+      <section className="card" style={{ marginTop: 16 }}>
+        <h2>
+          世界状态
+          {world && <span className="badge">已写到第 {world.currentChapter} 章</span>}
+        </h2>
+
+        {!world && <span className="muted">加载中…</span>}
+
+        {world && (
+          <div className="world-grid">
+            {/* 角色 */}
+            <div>
+              <div className="world-title">角色（{world.characters.length}）</div>
+              {world.characters.map((c) => (
+                <div key={c.id} className="world-item">
+                  <div className="world-head">
+                    <strong>{c.name}</strong>
+                    <span className="muted" style={{ fontSize: 11 }}>
+                      {c.role}
+                    </span>
+                    <span
+                      className={
+                        "badge " + (c.freshness === "active" ? "ok" : c.freshness === "cooling" ? "warn" : "")
+                      }
+                    >
+                      {c.freshness === "active"
+                        ? "在场"
+                        : c.freshness === "cooling"
+                          ? "退场"
+                          : "未出场"}
+                    </span>
+                  </div>
+                  <div className="hint" style={{ marginBottom: 4 }}>
+                    {c.lastSeenChapter ? `最近第 ${c.lastSeenChapter} 章` : "尚未登场"} · 已知{" "}
+                    {c.knows.length} 条
+                  </div>
+                  {Object.entries(c.state).map(([k, v]) => (
+                    <div key={k} className="world-kv">
+                      <span className="muted">{k}</span>
+                      <span>{String(v)}</span>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+
+            {/* 线索 */}
+            <div>
+              <div className="world-title">线索（{world.threads.length}）</div>
+              {world.threads.map((t) => (
+                <div key={t.id} className="world-item">
+                  <div className="world-head">
+                    <strong>{t.title}</strong>
+                    {t.overdue && <span className="badge err">逾期</span>}
+                  </div>
+                  <div className="hint">
+                    {t.status}
+                    {t.plantedChapter ? ` · 埋于第 ${t.plantedChapter} 章` : ""}
+                    {t.actualPayoffChapter
+                      ? ` · 第 ${t.actualPayoffChapter} 章回收`
+                      : t.plannedPayoffChapter
+                        ? ` · 计划第 ${t.plannedPayoffChapter} 章回收`
+                        : ""}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* 情境 */}
+            <div>
+              <div className="world-title">情境记忆（{world.memories.length}）</div>
+              {world.memories.length === 0 && (
+                <div className="hint">（暂无：环境事实会在章末抽取时写入，3 章后过期）</div>
+              )}
+              {world.memories.map((m) => (
+                <div key={m.id} className="world-item">
+                  <div className="world-head">
+                    <span>{m.subject}</span>
+                    <span className="muted" style={{ fontSize: 11 }}>
+                      {m.age === 0 ? "本章" : `${m.age} 章前`}
+                      {m.hits > 1 ? ` · 提到 ${m.hits} 次` : ""}
+                    </span>
+                  </div>
+                  <div className="world-kv">
+                    <span>{m.text}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
     </main>
   );
 }

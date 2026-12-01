@@ -344,3 +344,52 @@ input.mono {
   border-color: var(--border);
   background: var(--panel-2);
 }
+
+/* ── 世界状态面板 ─────────────────────────────────────────── */
+.world-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+
+@media (max-width: 1080px) {
+  .world-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.world-title {
+  font-size: 12px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 10px;
+}
+
+.world-item {
+  padding: 8px 0;
+  border-bottom: 1px dashed rgba(35, 42, 52, 0.8);
+}
+
+.world-item:last-child {
+  border-bottom: none;
+}
+
+.world-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  margin-bottom: 2px;
+}
+
+.world-kv {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  margin-top: 2px;
+}
