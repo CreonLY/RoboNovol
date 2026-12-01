@@ -86,9 +86,13 @@ export async function GET() {
       id: m.id,
       subject: m.subject,
       text: m.text,
+      firstChapter: m.first_chapter,
       lastChapter: m.last_chapter,
       age: Math.max(0, currentChapter - m.last_chapter),
       hits: m.hits,
+      // 升格候选：被提到过至少两次，且跨越至少两章。
+      // 只做标记，不自动建线索——自动升格会生产垃圾线索（真实踩过）。
+      candidate: m.hits >= 2 && m.last_chapter > m.first_chapter,
     })),
   });
 }

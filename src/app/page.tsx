@@ -72,9 +72,11 @@ type WorldState = {
     id: string;
     subject: string;
     text: string;
+    firstChapter: number;
     lastChapter: number;
     age: number;
     hits: number;
+    candidate: boolean;
   }[];
 };
 
@@ -141,6 +143,65 @@ export default function Home() {
       // 面板加载失败不影响主流程
     }
   }, []);
+
+  /** 所有写操作的唯一入口。命令式 API：先办事，再重载投影。 */
+  const act = useCallback(
+    async (payload: Record<string, unknown>) => {
+      try {
+        const res = await fetch("/api/state/actions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
+          setNotice(`操作失败：${data.error ?? res.status}`);
+          return false;
+        }
+        await loadWorld();
+        return true;
+      } catch (e) {
+        setNotice(`操作失败：${e instanceof Error ? e.message : String(e)}`);
+        return false;
+      }
+    },
+    [loadWorld],
+  );
+
+  // ── 角色编辑态 ──
+  const [editing, setEditing] = useState<string | null>(null);
+  const [editGoal, setEditGoal] = useState("");
+  const [editKnows, setEditKnows] = useState("");
+  const [editState, setEditState] = useState<{ k: string; v: string }[]>([]);
+
+  const startEdit = (c: WorldState["characters"][number]) => {
+    setEditing(c.id);
+    setEditGoal(c.goal);
+    setEditKnows(c.knows.join("\n"));
+    setEditState(Object.entries(c.state).map(([k, v]) => ({ k, v: String(v) })));
+  };
+
+  const saveEdit = async (id: string) => {
+    const state: Record<string, string> = {};
+    for (const row of editState) {
+      const k = row.k.trim();
+      if (k) state[k] = row.v;
+    }
+    const ok = await act({
+      action: "update-character",
+      id,
+      goal: editGoal,
+      knows: editKnows
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean),
+      state,
+    });
+    if (ok) {
+      setEditing(null);
+      log("已保存角色状态");
+    }
+  };
 
   const [running, setRunning] = useState(false);
   const [steps, setSteps] = useState<StepView[]>([]);
@@ -888,17 +949,103 @@ export default function Home() {
                           ? "退场"
                           : "未出场"}
                     </span>
+                    <span className="spacer" />
+                    <button
+                      className="btn mini"
+                      onClick={() => (editing === c.id ? setEditing(null) : startEdit(c))}
+                      type="button"
+                    >
+                      {editing === c.id ? "取消" : "编辑"}
+                    </button>
                   </div>
                   <div className="hint" style={{ marginBottom: 4 }}>
                     {c.lastSeenChapter ? `最近第 ${c.lastSeenChapter} 章` : "尚未登场"} · 已知{" "}
                     {c.knows.length} 条
                   </div>
-                  {Object.entries(c.state).map(([k, v]) => (
-                    <div key={k} className="world-kv">
-                      <span className="muted">{k}</span>
-                      <span>{String(v)}</span>
+
+                  {editing === c.id ? (
+                    <div className="edit-box">
+                      <label className="hint">目标</label>
+                      <input value={editGoal} onChange={(e) => setEditGoal(e.target.value)} />
+
+                      <label className="hint" style={{ marginTop: 8 }}>
+                        状态（键值对）
+                      </label>
+                      {editState.map((row, i) => (
+                        <div key={i} className="row" style={{ marginBottom: 6 }}>
+                          <input
+                            className="mono"
+                            style={{ width: 96 }}
+                            value={row.k}
+                            placeholder="键"
+                            onChange={(e) => {
+                              const next = [...editState];
+                              next[i] = { ...next[i], k: e.target.value };
+                              setEditState(next);
+                            }}
+                          />
+                          <input
+                            className="grow"
+                            value={row.v}
+                            placeholder="值"
+                            onChange={(e) => {
+                              const next = [...editState];
+                              next[i] = { ...next[i], v: e.target.value };
+                              setEditState(next);
+                            }}
+                          />
+                          <button
+                            className="btn mini"
+                            type="button"
+                            onClick={() => setEditState(editState.filter((_, j) => j !== i))}
+                          >
+                            删
+                          </button>
+                        </div>
+                      ))}
+                      <button
+                        className="btn mini"
+                        type="button"
+                        onClick={() => setEditState([...editState, { k: "", v: "" }])}
+                      >
+                        + 添加状态
+                      </button>
+
+                      <label className="hint" style={{ marginTop: 10, display: "block" }}>
+                        已知（每行一条）
+                      </label>
+                      <textarea
+                        className="mono"
+                        style={{ minHeight: 80 }}
+                        value={editKnows}
+                        onChange={(e) => setEditKnows(e.target.value)}
+                      />
+
+                      <button
+                        className="btn primary mini"
+                        style={{ marginTop: 8 }}
+                        type="button"
+                        onClick={() => void saveEdit(c.id)}
+                      >
+                        保存
+                      </button>
                     </div>
-                  ))}
+                  ) : (
+                    <>
+                      {c.goal && (
+                        <div className="world-kv">
+                          <span className="muted">目标</span>
+                          <span>{c.goal}</span>
+                        </div>
+                      )}
+                      {Object.entries(c.state).map(([k, v]) => (
+                        <div key={k} className="world-kv">
+                          <span className="muted">{k}</span>
+                          <span>{String(v)}</span>
+                        </div>
+                      ))}
+                    </>
+                  )}
                 </div>
               ))}
             </div>
@@ -911,6 +1058,19 @@ export default function Home() {
                   <div className="world-head">
                     <strong>{t.title}</strong>
                     {t.overdue && <span className="badge err">逾期</span>}
+                    <span className="spacer" />
+                    <button
+                      className="btn mini"
+                      type="button"
+                      title="硬删除。只是不想看的话，应该改成 paid 或 dormant"
+                      onClick={() => {
+                        if (window.confirm(`删除线索「${t.title}」？此操作不可撤销。`)) {
+                          void act({ action: "delete-thread", id: t.id });
+                        }
+                      }}
+                    >
+                      删除
+                    </button>
                   </div>
                   <div className="hint">
                     {t.status}
@@ -939,9 +1099,26 @@ export default function Home() {
                       {m.age === 0 ? "本章" : `${m.age} 章前`}
                       {m.hits > 1 ? ` · 提到 ${m.hits} 次` : ""}
                     </span>
+                    {m.candidate && <span className="badge warn">候选线索</span>}
                   </div>
                   <div className="world-kv">
                     <span>{m.text}</span>
+                  </div>
+                  <div className="row" style={{ marginTop: 6 }}>
+                    <button
+                      className={"btn mini " + (m.candidate ? "primary" : "")}
+                      type="button"
+                      onClick={() => void act({ action: "promote-memory", id: m.id })}
+                    >
+                      升格为线索
+                    </button>
+                    <button
+                      className="btn mini"
+                      type="button"
+                      onClick={() => void act({ action: "discard-memory", id: m.id })}
+                    >
+                      丢弃
+                    </button>
                   </div>
                 </div>
               ))}

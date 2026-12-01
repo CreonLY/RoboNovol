@@ -393,3 +393,28 @@ input.mono {
   line-height: 1.6;
   margin-top: 2px;
 }
+
+/* 面板里的小号按钮 / 编辑区 */
+.btn.mini {
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 4px;
+}
+
+.edit-box {
+  margin-top: 8px;
+  padding: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.edit-box > label {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.edit-box input,
+.edit-box textarea {
+  font-size: 12px;
+}
