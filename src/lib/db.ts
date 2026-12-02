@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS chapters (
   contract_version INTEGER NOT NULL DEFAULT 0,
   stale       INTEGER NOT NULL DEFAULT 0,
   stale_reason TEXT NOT NULL DEFAULT '',
+  manifest_version INTEGER NOT NULL DEFAULT 0,
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL
 );
@@ -197,6 +198,7 @@ export function getDb(): DatabaseSync {
   ensureColumn(db, "chapters", "contract_version", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "chapters", "stale", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "chapters", "stale_reason", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "chapters", "manifest_version", "INTEGER NOT NULL DEFAULT 0");
   // 阶段 1/2：Story Bible 与卷纲
   ensureColumn(db, "projects", "theme", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "projects", "reading_experience", "TEXT NOT NULL DEFAULT ''");
@@ -324,6 +326,7 @@ export type ChapterRow = {
   contract_version: number;
   stale: number;
   stale_reason: string;
+  manifest_version: number;
   created_at: string;
   updated_at: string;
 };

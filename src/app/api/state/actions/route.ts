@@ -10,6 +10,7 @@ import {
 } from "@/lib/db";
 import { recordEdit } from "@/lib/state-audit";
 import { clearStale, markStaleByRef } from "@/lib/stale";
+import { loadManifest } from "@/lib/project/manifest";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -168,7 +169,9 @@ export async function POST(req: Request) {
 
   // clear-stale
   if (body.action === "clear-stale") {
-    const ok = clearStale(body.chapterId);
+    // 确认的同时把本章对齐到当前规则版本，否则下次一检查又会被标脏
+    const version = loadManifest().version;
+    const ok = clearStale(body.chapterId, version);
     if (!ok) return Response.json({ error: "章节不存在" }, { status: 404 });
     return Response.json({ ok: true });
   }

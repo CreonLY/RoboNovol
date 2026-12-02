@@ -3,6 +3,7 @@ import { getDb, getOrCreateDefaultProject, nowIso, type ProjectRow } from "../db
 import { loadConstitution } from "../agent/prompts";
 import { callStructured, type ChatMessage } from "../llm/gateway";
 import type { ModelConfig } from "../config";
+import { resolveRoleConfig } from "../config";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -240,7 +241,7 @@ export async function interviewTurn(args: {
   ];
 
   const res = await callStructured({
-    cfg: args.cfg,
+    cfg: resolveRoleConfig(args.cfg, "bible"),
     messages,
     schema: InterviewReplySchema,
     jsonMode: args.cfg.jsonMode,
@@ -271,7 +272,7 @@ export async function buildVolumeOutline(args: {
   ];
 
   const res = await callStructured({
-    cfg: args.cfg,
+    cfg: resolveRoleConfig(args.cfg, "volumes"),
     messages,
     schema: VolumeOutlineSchema,
     jsonMode: args.cfg.jsonMode,

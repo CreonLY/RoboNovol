@@ -23,7 +23,7 @@ import {
   type CritiqueContext,
   type Verdict,
 } from "./critic";
-import { loadModelConfig, type ModelConfig } from "../config";
+import { loadModelConfig, resolveRoleConfig, type ModelConfig } from "../config";
 import { callStructured, streamChat, CancelledError, type Usage } from "../llm/gateway";
 import { assembleDraftContext, assembleOutlineContext, type StoryState } from "./assembler";
 import {
@@ -37,7 +37,7 @@ import {
 import { extractChapterState } from "./extract";
 import { applyChapterExtract } from "./state-apply";
 import { buildExpandMessages, expandChapter } from "./expand";
-import { recordChapterRefs } from "../stale";
+import { propagateManifestChange, recordChapterRefs, stampManifestVersion } from "../stale";
 import { finishRun, runStep, startRun } from "./loop";
 import type { Emit } from "./events";
 
@@ -327,6 +327,9 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
     requireApproval = false,
     resume,
   } = args;
+
+  // 世界规则升过版的话，先把受影响的旧章标出来（幂等，随时可跑）
+  propagateManifestChange(project.id, manifest.version);
   const state = loadStoryState(project.id, idx);
 
   let chapterId = resume.chapterId;
@@ -352,7 +355,7 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
             budget: ctx.budget,
           });
           const res = await callStructured({
-            cfg,
+            cfg: resolveRoleConfig(cfg, "outline"),
             messages: ctx.messages,
             schema: buildChapterOutlineSchema({
               intent,
@@ -392,6 +395,7 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
         )
         .run(chapterId);
       recordChapterRefs(project.id, chapterId, produced);
+      stampManifestVersion(chapterId, manifest.version);
 
       emit({ type: "outline", data: produced, chapterId });
 
@@ -447,7 +451,11 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
             budget: ctx.budget,
           });
 
-          for await (const ev of streamChat(cfg, ctx.messages, { runId, stepId, signal })) {
+          for await (const ev of streamChat(resolveRoleConfig(cfg, "draft"), ctx.messages, {
+            runId,
+            stepId,
+            signal,
+          })) {
             if (ev.type === "delta") {
               text += ev.text;
               emit({ type: "delta", text: ev.text });
@@ -493,7 +501,7 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
         emit,
         fn: async (stepId) =>
           expandChapter({
-            cfg,
+            cfg: resolveRoleConfig(cfg, "expand"),
             messages: buildExpandMessages({
               text,
               outline: ol,
@@ -535,7 +543,7 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
 
           const codeVerdicts = deterministicVerdicts(ctx, state.constraints);
           const llmVerdicts = await critiqueWithLLM({
-            cfg,
+            cfg: resolveRoleConfig(cfg, "critic"),
             ctx,
             constraints: state.constraints,
             obligations: ol.obligations,
@@ -579,7 +587,7 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
             constraints: state.constraints,
             outline: ol,
           });
-          return reviseText({ cfg, messages, runId, stepId, signal });
+          return reviseText({ cfg: resolveRoleConfig(cfg, "revise"), messages, runId, stepId, signal });
         },
       });
       text = revised;
@@ -607,7 +615,7 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
             };
             const codeVerdicts = deterministicVerdicts(ctx, state.constraints);
             const llmVerdicts = await critiqueWithLLM({
-              cfg,
+              cfg: resolveRoleConfig(cfg, "critic"),
               ctx,
               constraints: state.constraints,
               obligations: ol.obligations,
@@ -669,7 +677,7 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
         emit,
         fn: async (stepId) =>
           extractChapterState({
-            cfg,
+            cfg: resolveRoleConfig(cfg, "extract"),
             text,
             outline: ol,
             state,
@@ -898,6 +906,7 @@ export async function continueAfterApproval(args: {
     chapter.id,
   );
   recordChapterRefs(project.id, chapter.id, outline);
+  stampManifestVersion(chapter.id, manifest.version);
 
   db.prepare("UPDATE runs SET status = 'running', updated_at = ? WHERE id = ?").run(
     nowIso(),

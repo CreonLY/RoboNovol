@@ -81,10 +81,47 @@ export function markStaleByRef(args: {
   return marked;
 }
 
-/** 人工确认"我知道不一致了"，清掉标记。 */
-export function clearStale(chapterId: string): boolean {
+/** 记录"这一章的契约是按 constraints.json 的哪个版本定的"。 */
+export function stampManifestVersion(chapterId: string, version: number): void {
+  getDb()
+    .prepare("UPDATE chapters SET manifest_version = ? WHERE id = ?")
+    .run(version, chapterId);
+}
+
+/**
+ * 世界规则升版后的传播。
+ *
+ * constraints.json 是一份整体文件，没有"单条约束的版本号"，所以只能粗粒度判断：
+ * 文件版本变了 + 本章引用过任意约束 → 标 stale。
+ *
+ * 为什么不做逐条 diff：那需要在文件里为每条约束维护版本，成本和收益不成正比。
+ * 作者的应对成本很低——看一眼 stale 原因，确认或重写。
+ */
+export function propagateManifestChange(projectId: string, currentVersion: number): number {
   const r = getDb()
-    .prepare("UPDATE chapters SET stale = 0, stale_reason = '', updated_at = ? WHERE id = ?")
-    .run(nowIso(), chapterId);
+    .prepare(
+      `UPDATE chapters
+       SET stale = 1,
+           stale_reason = CASE WHEN stale = 1 THEN stale_reason ELSE ? END,
+           updated_at = ?
+       WHERE project_id = ?
+         AND manifest_version < ?
+         AND id IN (SELECT chapter_id FROM chapter_refs WHERE project_id = ? AND ref_type = 'constraint')`,
+    )
+    .run(`世界规则更新到 v${currentVersion}（本章按更早版本生成）`, nowIso(), projectId, currentVersion, projectId);
+  return Number(r.changes);
+}
+
+/** 人工确认"我知道不一致了"，清掉标记，并把本章对齐到当前规则版本。 */
+export function clearStale(chapterId: string, manifestVersion?: number): boolean {
+  const r = getDb()
+    .prepare(
+      `UPDATE chapters
+       SET stale = 0, stale_reason = '',
+           manifest_version = CASE WHEN ? IS NULL THEN manifest_version ELSE ? END,
+           updated_at = ?
+       WHERE id = ?`,
+    )
+    .run(manifestVersion ?? null, manifestVersion ?? null, nowIso(), chapterId);
   return Number(r.changes) > 0;
 }

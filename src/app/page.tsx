@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ModelConfigPatch } from "@/lib/config";
+import type { ModelConfigPatch, RoleName, RoleOverride } from "@/lib/config";
 import type { AgentEvent } from "@/lib/agent/events";
 
 type PublicCfg = {
@@ -10,6 +10,7 @@ type PublicCfg = {
   temperature: number;
   maxTokens: number;
   jsonMode: boolean;
+  roles: Partial<Record<RoleName, RoleOverride>>;
   hasApiKey: boolean;
   apiKeyHint: string;
 };
@@ -94,6 +95,7 @@ const DEFAULT_CFG: PublicCfg = {
   temperature: 1,
   maxTokens: 4096,
   jsonMode: true,
+  roles: {},
   hasApiKey: false,
   apiKeyHint: "",
 };
@@ -115,6 +117,7 @@ function toModelConfigPatch(cfg: PublicCfg, apiKey: string): ModelConfigPatch {
     temperature: cfg.temperature,
     maxTokens: cfg.maxTokens,
     jsonMode: cfg.jsonMode,
+    roles: cfg.roles,
   };
   const key = apiKey.trim();
   // 空串不发：语义是"不修改密钥"，省略字段比发空串更不容易被误解析
@@ -706,6 +709,32 @@ export default function Home() {
                 />
                 端点支持 response_format: json_object
               </label>
+            </div>
+
+            <div className="field">
+              <label>分角色模型（留空 = 用默认）</label>
+              {(["outline", "draft", "critic", "extract"] as const).map((role) => (
+                <div className="row" key={role} style={{ marginBottom: 6 }}>
+                  <span className="muted" style={{ width: 64, fontSize: 12 }}>
+                    {role}
+                  </span>
+                  <input
+                    className="mono grow"
+                    placeholder={cfg.model}
+                    value={cfg.roles?.[role]?.model ?? ""}
+                    onChange={(e) => {
+                      const next = { ...cfg.roles };
+                      const v = e.target.value.trim();
+                      if (v) next[role] = { ...(next[role] ?? {}), model: v };
+                      else delete next[role];
+                      setCfg({ ...cfg, roles: next });
+                    }}
+                  />
+                </div>
+              ))}
+              <p className="hint">
+                outline / critic 用强模型、draft 用性价比模型，通常能省一半以上。
+              </p>
             </div>
 
             <button className="btn primary" onClick={() => void saveCfg()} type="button">

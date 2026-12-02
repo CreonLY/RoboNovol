@@ -5,6 +5,8 @@ import {
   type MemoryItemRow,
   type ThreadRow,
 } from "@/lib/db";
+import { loadManifest } from "@/lib/project/manifest";
+import { propagateManifestChange } from "@/lib/stale";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -31,6 +33,9 @@ function parseJson<T>(raw: string, fallback: T): T {
 export async function GET() {
   const db = getDb();
   const project = getOrCreateDefaultProject();
+
+  // 世界规则升版 → 主动标脏（幂等）
+  propagateManifestChange(project.id, loadManifest().version);
 
   const currentChapter =
     (db

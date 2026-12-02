@@ -22,6 +22,32 @@ const httpUrl = z
     }
   }, "必须是 http(s) 开头的合法地址");
 
+/**
+ * 角色名：一个角色 = 流水线里的一个"席位"。
+ * 允许给不同席位配不同模型——规划用强模型、生成用中档、自检用便宜的。
+ */
+export const ROLE_NAMES = [
+  "outline",
+  "draft",
+  "expand",
+  "critic",
+  "revise",
+  "extract",
+  "bible",
+  "volumes",
+] as const;
+
+export type RoleName = (typeof ROLE_NAMES)[number];
+
+/** 席位覆盖：只允许改模型名 / 端点 / 温度，不单独配密钥（避免多套凭证的治理成本） */
+export const RoleOverrideSchema = z.object({
+  model: z.string().min(1).optional(),
+  baseUrl: httpUrl.optional(),
+  temperature: z.number().min(0).max(2).optional(),
+});
+
+export type RoleOverride = z.infer<typeof RoleOverrideSchema>;
+
 export const ModelConfigSchema = z.object({
   baseUrl: httpUrl.default("https://api.deepseek.com/v1"),
   model: z.string().min(1).default("deepseek-chat"),
@@ -30,9 +56,28 @@ export const ModelConfigSchema = z.object({
   maxTokens: z.number().int().min(256).max(65536).default(4096),
   /** 端点是否支持 response_format: json_object。中转站偶尔不支持，关掉后走“提示词 + 代码校验”。 */
   jsonMode: z.boolean().default(true),
+  /** 分角色模型覆盖；没配的席位沿用默认（partialRecord：允许只配几个） */
+  roles: z.partialRecord(z.enum(ROLE_NAMES), RoleOverrideSchema).default({}),
 });
 
 export type ModelConfig = z.infer<typeof ModelConfigSchema>;
+
+/**
+ * 取某个席位的实际配置。
+ *
+ * 没有覆盖就原样返回默认配置——**不复制对象**，避免下游误改。
+ * 有覆盖则合并出一个新的 ModelConfig，密钥仍用默认那套。
+ */
+export function resolveRoleConfig(cfg: ModelConfig, role: RoleName): ModelConfig {
+  const override = cfg.roles?.[role];
+  if (!override) return cfg;
+  return {
+    ...cfg,
+    model: override.model ?? cfg.model,
+    baseUrl: override.baseUrl ?? cfg.baseUrl,
+    temperature: override.temperature ?? cfg.temperature,
+  };
+}
 
 /**
  * 局部更新用的契约。
@@ -47,6 +92,7 @@ export const ModelConfigPatchSchema = z
     temperature: z.number().min(0).max(2).optional(),
     maxTokens: z.number().int().min(256).max(65536).optional(),
     jsonMode: z.boolean().optional(),
+    roles: z.partialRecord(z.enum(ROLE_NAMES), RoleOverrideSchema).optional(),
   })
   .strict();
 
@@ -87,6 +133,7 @@ export function publicModelConfig(cfg: ModelConfig) {
     temperature: cfg.temperature,
     maxTokens: cfg.maxTokens,
     jsonMode: cfg.jsonMode,
+    roles: cfg.roles,
     hasApiKey: key.length > 0,
     apiKeyHint: key.length > 0 ? `${key.slice(0, 3)}…${key.slice(-4)}` : "",
   };
