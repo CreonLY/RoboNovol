@@ -65,6 +65,8 @@ export type GenerateChapterInput = {
   tokenBudget?: number;
   /** 本章约束意图由作者决定，不交给模型。见 schemas.ts 的 ChapterIntent。 */
   intent?: Partial<ChapterIntent>;
+  /** 跳过章纲批准（默认 false：生成到章纲就停，等人批） */
+  skipApproval?: boolean;
 };
 
 export type GenerateChapterResult = {
@@ -304,11 +306,26 @@ type PipelineArgs = {
   budget: number;
   emit: Emit;
   signal?: AbortSignal;
+  /** 章纲生成后是否停下来等人工批准（阶段 3 的 HITL 门禁） */
+  requireApproval?: boolean;
   resume: ResumePoint;
 };
 
 async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
-  const { runId, cfg, manifest, project, idx, brief, intent, budget, emit, signal, resume } = args;
+  const {
+    runId,
+    cfg,
+    manifest,
+    project,
+    idx,
+    brief,
+    intent,
+    budget,
+    emit,
+    signal,
+    requireApproval = false,
+    resume,
+  } = args;
   const state = loadStoryState(project.id, idx);
 
   let chapterId = resume.chapterId;
@@ -367,6 +384,22 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
       // 线索的落库刻意推迟到"章节被接受"之后（见 Step 6 前）。
       // 否则被 block 的章节会在线索表里留下幽灵伏笔。
       emit({ type: "outline", data: produced, chapterId });
+
+      // ── 阶段 3 的门禁：章纲生成完就停，等人改、等人批 ──
+      // 只在"这次真的生成了章纲"时触发；从批准进来的续跑（resume.outline 已给）不会再停。
+      if (requireApproval) {
+        emit({
+          type: "approval-required",
+          chapterId,
+          chapterIdx: idx,
+          data: produced,
+        });
+        finishRun(runId, "awaiting-approval", { chapterId, idx });
+        return { runId, chapterId, chapterIdx: idx, words: 0 };
+      }
+
+      // 跳过批准时，新角色立刻建档（批准路径则在 continueAfterApproval 里建）
+      ensureCharacters(project.id, produced.newCharacters, idx);
     }
     const ol = outline;
 
@@ -712,7 +745,163 @@ export async function generateChapter(
     budget,
     emit,
     signal: opts.signal,
+    requireApproval: !input.skipApproval,
     resume: { startAt: 1, text: "", chapterId: "" },
+  });
+}
+
+/** 把章纲声明的"新角色"建档。批准时才建，之前只在草案里。 */
+function ensureCharacters(
+  projectId: string,
+  list: ChapterOutline["newCharacters"],
+  idx: number,
+): number {
+  if (!list || list.length === 0) return 0;
+  const db = getDb();
+  const ts = nowIso();
+  const existing = new Set(
+    (db.prepare("SELECT name FROM characters WHERE project_id = ?").all(projectId) as {
+      name: string;
+    }[]).map((c) => c.name),
+  );
+
+  let created = 0;
+  for (const c of list) {
+    if (existing.has(c.name)) continue;
+    db.prepare(
+      `INSERT INTO characters (id, project_id, name, role, goal, knows, doesnt_know, constraints, state, last_seen_chapter, updated_at)
+       VALUES (?, ?, ?, ?, ?, '[]', '[]', '[]', '{}', ?, ?)`,
+    ).run(newId("char"), projectId, c.name, c.role || "配角", c.goal || "", idx, ts);
+    existing.add(c.name);
+    created += 1;
+  }
+  return created;
+}
+
+/**
+ * 校验人工编辑过的章纲。
+ *
+ * 用 intent=auto 校验：作者的手改**优先于**生成时的 must/none 意图——
+ * 人改的东西不该被之前给模型的指令拦住。但结构（beats 数量、伏笔长度、
+ * 引用存在性）仍然要过，因为下游代码依赖这些不变量。
+ */
+export function checkOutlineEdit(raw: unknown): ChapterOutline {
+  const project = getOrCreateDefaultProject();
+  const manifest = loadManifest();
+  const db = getDb();
+
+  const characterNames = (
+    db.prepare("SELECT name FROM characters WHERE project_id = ?").all(project.id) as {
+      name: string;
+    }[]
+  ).map((c) => c.name);
+
+  const threadTitles = (
+    db
+      .prepare(
+        `SELECT title FROM threads WHERE project_id = ? AND status IN ('open','active','dormant')`,
+      )
+      .all(project.id) as { title: string }[]
+  ).map((t) => t.title);
+
+  const schema = buildChapterOutlineSchema({
+    intent: { mode: "auto", constraintIds: [] },
+    manifest,
+    characterNames,
+    threadTitles,
+  });
+
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    const issues = parsed.error.issues
+      .map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
+      .join("；");
+    throw new Error(`章纲校验失败：${issues}`);
+  }
+  return parsed.data;
+}
+
+/**
+ * 批准章纲并继续生成（阶段 3 的第二段）。
+ *
+ * 从"等待批准"的 run 接着跑，沿用原 runId，trace 连续。
+ * 如果带了 outline，就先校验、落库，再用它生成正文——作者改过的版本才是剧本。
+ */
+export async function continueAfterApproval(args: {
+  chapterId: string;
+  outline?: unknown;
+  emit: Emit;
+  signal?: AbortSignal;
+}): Promise<GenerateChapterResult> {
+  const db = getDb();
+  const chapter = db
+    .prepare("SELECT * FROM chapters WHERE id = ?")
+    .get(args.chapterId) as ChapterRow | undefined;
+  if (!chapter) throw new Error("章节不存在");
+
+  const project = getOrCreateDefaultProject();
+  const manifest = loadManifest();
+  const cfg = loadModelConfig();
+
+  const waiting = db
+    .prepare("SELECT id, input FROM runs WHERE status = 'awaiting-approval' ORDER BY created_at DESC")
+    .all() as { id: string; input: string }[];
+
+  const hit = waiting.find((r) => {
+    try {
+      return Number(JSON.parse(r.input).idx) === chapter.idx;
+    } catch {
+      return false;
+    }
+  });
+  if (!hit) throw new Error("没有等待批准的生成任务（可能已批准或已取消）");
+
+  let runInput: { idx?: number; brief?: string; intent?: unknown } = {};
+  try {
+    runInput = JSON.parse(hit.input);
+  } catch {
+    // 用默认值
+  }
+  const intent = ChapterIntentSchema.parse(runInput.intent ?? {});
+
+  const outline = args.outline
+    ? checkOutlineEdit(args.outline)
+    : parseOutline(chapter.outline);
+
+  if (!outline) throw new Error("章纲为空，无法继续");
+
+  // 章纲里声明的新角色，到批准这一刻才建档（作者可能已经把它删掉了）
+  ensureCharacters(project.id, outline.newCharacters, chapter.idx);
+
+  upsertChapter({
+    projectId: project.id,
+    idx: chapter.idx,
+    patch: {
+      title: outline.title,
+      outline: JSON.stringify(outline),
+      status: "approved",
+    },
+  });
+
+  db.prepare("UPDATE runs SET status = 'running', updated_at = ? WHERE id = ?").run(
+    nowIso(),
+    hit.id,
+  );
+  args.emit({ type: "resumed", runId: hit.id, fromStep: "draft", chapterIdx: chapter.idx });
+
+  return runPipeline({
+    runId: hit.id,
+    cfg,
+    manifest,
+    project,
+    idx: chapter.idx,
+    brief: runInput.brief ?? "",
+    intent,
+    budget: 12_000,
+    emit: args.emit,
+    signal: args.signal,
+    requireApproval: false,
+    resume: { startAt: 2, outline, text: "", chapterId: chapter.id },
   });
 }
 
@@ -737,6 +926,11 @@ export async function resumeRun(
     .prepare("SELECT id, input, status FROM runs WHERE id = ?")
     .get(runId) as { id: string; input: string; status: string } | undefined;
   if (!run) throw new Error(`run ${runId} 不存在`);
+
+  // 门禁优先：等待批准的 run 只能走 /api/approve，不能靠 resume 绕过去
+  if (run.status === "awaiting-approval") {
+    throw new Error("该任务正在等待章纲批准，请先在界面上批准（或改用「跳过批准」重新生成）");
+  }
 
   const project = getOrCreateDefaultProject();
   const input = (() => {

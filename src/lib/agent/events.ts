@@ -51,6 +51,8 @@ export type AgentEvent =
     }
   /** 章纲通过契约校验 */
   | { type: "outline"; data: ChapterOutline; chapterId: string }
+  /** 章纲待人工批准：流水线在此暂停 */
+  | { type: "approval-required"; chapterId: string; chapterIdx: number; data: ChapterOutline }
   /** 正文增量 */
   | { type: "delta"; text: string }
   /** 增量落盘（崩溃后能捞回已生成的部分） */

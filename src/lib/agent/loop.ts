@@ -20,7 +20,7 @@ import type { Emit } from "./events";
 
 export type { AgentEvent, Emit } from "./events";
 
-export type RunStatus = "running" | "done" | "failed" | "paused";
+export type RunStatus = "running" | "done" | "failed" | "paused" | "awaiting-approval";
 
 export function startRun(projectId: string, kind: string, input: unknown): string {
   const id = newId("run");

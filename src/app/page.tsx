@@ -133,6 +133,17 @@ export default function Home() {
   const [policy, setPolicy] = useState<"auto" | "none" | "must">("auto");
   const [intentIds, setIntentIds] = useState("");
   const [resumeId, setResumeId] = useState("");
+  const [skipApproval, setSkipApproval] = useState(false);
+  const [approval, setApproval] = useState<{
+    chapterId: string;
+    chapterIdx: number;
+    outline: Record<string, unknown>;
+    title: string;
+    coreEvent: string;
+    hook: string;
+    targetWords: number;
+    beatsText: string;
+  } | null>(null);
   const [world, setWorld] = useState<WorldState | null>(null);
 
   const loadWorld = useCallback(async () => {
@@ -367,6 +378,7 @@ export default function Home() {
         body: JSON.stringify({
           chapterIdx,
           brief,
+          skipApproval,
           intent: {
             mode: policy,
             constraintIds:
@@ -432,6 +444,47 @@ export default function Home() {
     abortRef.current?.abort();
   };
 
+  /** 批准章纲并继续生成（阶段 3 的第二段）。 */
+  const approve = async () => {
+    if (!approval || running) return;
+    setRunning(true);
+    const ac = new AbortController();
+    abortRef.current = ac;
+    try {
+      const outline = {
+        ...approval.outline,
+        title: approval.title,
+        coreEvent: approval.coreEvent,
+        hook: approval.hook,
+        targetWords: approval.targetWords,
+        beats: approval.beatsText
+          .split("\n")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      };
+      log("已批准章纲，继续生成");
+      setApproval(null);
+      const res = await fetch("/api/approve", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        signal: ac.signal,
+        body: JSON.stringify({ chapterId: approval.chapterId, outline }),
+      });
+      await consume(res);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (ac.signal.aborted) {
+        log("已停止");
+      } else {
+        log(`批准失败：${message}`);
+        setNotice(`批准失败：${message}`);
+      }
+    } finally {
+      abortRef.current = null;
+      setRunning(false);
+    }
+  };
+
   const handleEvent = (ev: AgentEvent) => {
     switch (ev.type) {
       case "run":
@@ -457,6 +510,29 @@ export default function Home() {
         setOutline(ev.data);
         log("章纲已通过契约校验");
         break;
+      case "approval-required": {
+        const data = ev.data as unknown as {
+          title: string;
+          coreEvent: string;
+          hook: string;
+          targetWords: number;
+          beats: string[];
+        };
+        setOutline(ev.data);
+        setApproval({
+          chapterId: ev.chapterId,
+          chapterIdx: ev.chapterIdx,
+          outline: ev.data as unknown as Record<string, unknown>,
+          title: data.title,
+          coreEvent: data.coreEvent,
+          hook: data.hook,
+          targetWords: data.targetWords,
+          beatsText: data.beats.join("\n"),
+        });
+        setTab("outline");
+        log("章纲待批准：改完点「批准并继续」");
+        break;
+      }
       case "delta":
         setDraft((prev) => prev + ev.text);
         break;
@@ -726,6 +802,15 @@ export default function Home() {
                   />
                 </div>
               )}
+              <label className="hint" style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                <input
+                  type="checkbox"
+                  style={{ width: "auto" }}
+                  checked={skipApproval}
+                  onChange={(e) => setSkipApproval(e.target.checked)}
+                />
+                跳过章纲批准
+              </label>
               <button
                 className="btn primary"
                 style={{ alignSelf: "flex-end" }}
@@ -786,6 +871,89 @@ export default function Home() {
               </p>
             )}
           </section>
+
+          {approval && (
+            <section className="card" style={{ borderColor: "var(--accent)" }}>
+              <h2>
+                章纲待批准 · 第 {approval.chapterIdx} 章
+                <span className="badge warn">改完再点批准</span>
+              </h2>
+
+              <div className="field">
+                <label>章节标题</label>
+                <input
+                  value={approval.title}
+                  onChange={(e) => setApproval({ ...approval, title: e.target.value })}
+                />
+              </div>
+
+              <div className="field">
+                <label>核心事件</label>
+                <input
+                  value={approval.coreEvent}
+                  onChange={(e) => setApproval({ ...approval, coreEvent: e.target.value })}
+                />
+              </div>
+
+              <div className="field">
+                <label>beats（每行一拍，顺序即写作顺序）</label>
+                <textarea
+                  className="mono"
+                  style={{ minHeight: 130 }}
+                  value={approval.beatsText}
+                  onChange={(e) => setApproval({ ...approval, beatsText: e.target.value })}
+                />
+              </div>
+
+              <div className="row">
+                <div className="field grow">
+                  <label>章末钩子</label>
+                  <input
+                    value={approval.hook}
+                    onChange={(e) => setApproval({ ...approval, hook: e.target.value })}
+                  />
+                </div>
+                <div className="field" style={{ width: 120 }}>
+                  <label>目标字数</label>
+                  <input
+                    type="number"
+                    value={approval.targetWords}
+                    onChange={(e) =>
+                      setApproval({ ...approval, targetWords: Number(e.target.value) })
+                    }
+                  />
+                </div>
+              </div>
+
+              {Array.isArray(approval.outline.newCharacters) &&
+                (approval.outline.newCharacters as { name: string; role: string }[]).length > 0 && (
+                  <p className="hint">
+                    本章新引入角色：
+                    {(approval.outline.newCharacters as { name: string; role: string }[])
+                      .map((c) => `${c.name}（${c.role}）`)
+                      .join("、")}
+                    —— 批准后自动建档
+                  </p>
+                )}
+
+              <div className="row">
+                <button
+                  className="btn primary"
+                  type="button"
+                  onClick={() => void approve()}
+                  disabled={running}
+                >
+                  批准并继续生成
+                </button>
+                <button className="btn" type="button" onClick={() => setApproval(null)}>
+                  先放着
+                </button>
+              </div>
+              <p className="hint" style={{ marginTop: 8 }}>
+                批准后按这份章纲写正文。obligations（约束义务）本次不可改，仍在下方章纲 JSON 里可查。
+              </p>
+            </section>
+          )}
 
           <section className="card">
             <h2>

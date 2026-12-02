@@ -127,6 +127,22 @@ const OutlineObject = z.object({
   coreEvent: z.string().min(4),
   beats: z.array(z.string().min(4)).min(3).max(10),
   characters: z.array(z.string().min(1)).default([]),
+
+  /**
+   * 本章要**新引入**的角色。不能直接写进 characters —— 无名无姓的临时角色
+   * 会让世界越来越糊。这里声明，批准时才建档。
+   */
+  newCharacters: z
+    .array(
+      z.object({
+        name: z.string().min(1).max(20),
+        /** 展示用，不参与校验逻辑——放宽，别为长度打断生成 */
+        role: z.string().max(40).default("配角"),
+        goal: z.string().max(120).default(""),
+      }),
+    )
+    .max(3, "一章最多引入 3 个新角色")
+    .default([]),
   threadsToPlant: z
     .array(
       z
@@ -254,13 +270,25 @@ export const buildChapterOutlineSchema = (args: {
     // 7) 引用校验前移：章纲阶段就挡掉不存在的角色与线索
     //    守则：能在"生成该产物"的阶段校验，就不要拖到"验收"阶段——
     //    前者会触发契约自修复，后者只会把整章判死。
+    const declared = new Set(val.newCharacters.map((c) => c.name));
     if (characterNames && characterNames.length > 0) {
       for (const name of val.characters) {
-        if (!characterNames.includes(name)) {
+        if (!characterNames.includes(name) && !declared.has(name)) {
           ctx.addIssue({
             code: "custom",
             path: ["characters"],
-            message: `角色「${name}」未建档。可用：${characterNames.join(" / ")}。不要发明角色。`,
+            message:
+              `角色「${name}」未建档。可用：${characterNames.join(" / ")}。` +
+              "如果要引入新角色，写进 newCharacters（最多 3 个），不要直接塞进 characters。",
+          });
+        }
+      }
+      for (const c of val.newCharacters) {
+        if (characterNames.includes(c.name)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["newCharacters"],
+            message: `「${c.name}」已建档，请直接写进 characters，不要重复声明`,
           });
         }
       }

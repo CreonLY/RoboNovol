@@ -18,6 +18,8 @@ const BodySchema = z
       })
       .strict()
       .optional(),
+    /** 跳过章纲批准，直接生成正文（调试用） */
+    skipApproval: z.boolean().optional(),
   })
   .strict();
 

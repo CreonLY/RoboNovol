@@ -42,6 +42,9 @@
   "coreEvent": "本章唯一核心事件，一句话",
   "beats": ["beat1", "beat2", "beat3", "beat4"],
   "characters": ["本章出场角色名"],
+  "newCharacters": [
+    { "name": "药婆", "role": "配角", "goal": "认得河滩上的每一种泥" }
+  ],
   "threadsToPlant": ["新埋的伏笔，可为空数组"],
   "threadsToPayoff": ["回收的线索标题，必须与已有线索逐字一致"],
   "emotion": "情绪曲线，如：压抑 → 试探 → 爆发",
@@ -65,7 +68,8 @@
 | 字段 | 约束 |
 |---|---|
 | `beats` | 4~7 条；含 `breach` 义务时建议 ≥ 5 条（给违约与代价各留一拍） |
-| `characters` | 只能来自人物档案 |
+| `characters` | 只能来自人物档案，或在 `newCharacters` 里声明过的名字 |
+| `newCharacters` | 本章要新引入的角色（≤3 个）。**不要直接塞进 `characters`** |
 | `threadsToPlant` | **每条 ≤ 20 字，一章最多 3 条**。标题是钩子（"半枚铜钥匙"），不是摘要 |
 | `threadsToPayoff` | 逐字匹配已有线索标题；**找不到匹配就留空数组，不要编造标题** |
 | `targetWords` | 落在 `constraints.json` 的 `defaults.targetWords` 区间内 |
