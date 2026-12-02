@@ -79,6 +79,13 @@ type WorldState = {
     candidate: boolean;
   }[];
   recentEdits: { action: string; target_type: string; created_at: string }[];
+  staleChapters: {
+    id: string;
+    idx: number;
+    title: string;
+    stale_reason: string;
+    contract_version: number;
+  }[];
 };
 
 const DEFAULT_CFG: PublicCfg = {
@@ -1295,6 +1302,28 @@ export default function Home() {
                 </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {world && world.staleChapters.length > 0 && (
+          <div style={{ marginTop: 12, borderTop: "1px solid var(--border)", paddingTop: 10 }}>
+            <span className="hint" style={{ color: "var(--warn)" }}>
+              受影响的章节（改设定后需你判断是否重写）：
+            </span>
+            {world.staleChapters.map((c) => (
+              <div key={c.id} className="world-kv" style={{ gridTemplateColumns: "1fr auto" }}>
+                <span>
+                  第 {c.idx} 章《{c.title}》 · {c.stale_reason}
+                </span>
+                <button
+                  className="btn mini"
+                  type="button"
+                  onClick={() => void act({ action: "clear-stale", chapterId: c.id })}
+                >
+                  我知道了
+                </button>
+              </div>
+            ))}
           </div>
         )}
 

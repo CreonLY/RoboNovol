@@ -59,6 +59,19 @@ export async function GET() {
     )
     .all(project.id) as { action: string; target_type: string; created_at: string }[];
 
+  const staleChapters = db
+    .prepare(
+      `SELECT id, idx, title, stale_reason, contract_version FROM chapters
+       WHERE project_id = ? AND stale = 1 ORDER BY idx`,
+    )
+    .all(project.id) as {
+    id: string;
+    idx: number;
+    title: string;
+    stale_reason: string;
+    contract_version: number;
+  }[];
+
   return Response.json({
     currentChapter,
     characters: characters.map((c) => {
@@ -102,5 +115,6 @@ export async function GET() {
       candidate: m.hits >= 2 && m.last_chapter > m.first_chapter,
     })),
     recentEdits,
+    staleChapters,
   });
 }

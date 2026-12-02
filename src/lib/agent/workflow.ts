@@ -37,6 +37,7 @@ import {
 import { extractChapterState } from "./extract";
 import { applyChapterExtract } from "./state-apply";
 import { buildExpandMessages, expandChapter } from "./expand";
+import { recordChapterRefs } from "../stale";
 import { finishRun, runStep, startRun } from "./loop";
 import type { Emit } from "./events";
 
@@ -383,6 +384,15 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
       });
       // 线索的落库刻意推迟到"章节被接受"之后（见 Step 6 前）。
       // 否则被 block 的章节会在线索表里留下幽灵伏笔。
+      // 依赖引用与契约版本必须立刻记：stale 传播靠它，而且和"是否被接受"无关。
+      getDb()
+        .prepare(
+          `UPDATE chapters SET contract_version = CASE WHEN contract_version = 0 THEN 1 ELSE contract_version END
+           WHERE id = ?`,
+        )
+        .run(chapterId);
+      recordChapterRefs(project.id, chapterId, produced);
+
       emit({ type: "outline", data: produced, chapterId });
 
       // ── 阶段 3 的门禁：章纲生成完就停，等人改、等人批 ──
@@ -882,6 +892,12 @@ export async function continueAfterApproval(args: {
       status: "approved",
     },
   });
+
+  // 批准 = 冻结一次契约。版本 +1，依赖重新登记（作者可能改了出场角色/义务）
+  db.prepare("UPDATE chapters SET contract_version = contract_version + 1 WHERE id = ?").run(
+    chapter.id,
+  );
+  recordChapterRefs(project.id, chapter.id, outline);
 
   db.prepare("UPDATE runs SET status = 'running', updated_at = ? WHERE id = ?").run(
     nowIso(),

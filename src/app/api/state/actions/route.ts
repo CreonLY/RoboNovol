@@ -9,6 +9,7 @@ import {
   type ThreadRow,
 } from "@/lib/db";
 import { recordEdit } from "@/lib/state-audit";
+import { clearStale, markStaleByRef } from "@/lib/stale";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,6 +41,7 @@ const BodySchema = z.discriminatedUnion("action", [
     title: z.string().min(2).max(20).optional(),
   }),
   z.object({ action: z.literal("discard-memory"), id: z.string().min(1) }),
+  z.object({ action: z.literal("clear-stale"), chapterId: z.string().min(1) }),
 ]);
 
 export async function POST(req: Request) {
@@ -93,7 +95,15 @@ export async function POST(req: Request) {
       },
     });
 
-    return Response.json({ ok: true });
+    // 变更传播：引用过这个角色的章节标 stale（不自动重写）
+    const staleCount = markStaleByRef({
+      projectId: project.id,
+      refType: "character",
+      refKey: row.name,
+      reason: `角色「${row.name}」被人工修改`,
+    });
+
+    return Response.json({ ok: true, staleMarked: staleCount });
   }
 
   if (body.action === "delete-thread") {
@@ -112,7 +122,15 @@ export async function POST(req: Request) {
       before: { title: row.title, status: row.status, planted: row.planted_chapter },
       after: null,
     });
-    return Response.json({ ok: true, deleted: 1 });
+
+    const staleCount = markStaleByRef({
+      projectId: project.id,
+      refType: "thread",
+      refKey: row.title,
+      reason: `线索「${row.title}」被删除`,
+    });
+
+    return Response.json({ ok: true, deleted: 1, staleMarked: staleCount });
   }
 
   if (body.action === "promote-memory") {
@@ -146,6 +164,13 @@ export async function POST(req: Request) {
     });
 
     return Response.json({ ok: true, threadId });
+  }
+
+  // clear-stale
+  if (body.action === "clear-stale") {
+    const ok = clearStale(body.chapterId);
+    if (!ok) return Response.json({ error: "章节不存在" }, { status: 404 });
+    return Response.json({ ok: true });
   }
 
   // discard-memory

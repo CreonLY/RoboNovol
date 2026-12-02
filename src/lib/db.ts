@@ -72,10 +72,28 @@ CREATE TABLE IF NOT EXISTS chapters (
   summary     TEXT NOT NULL DEFAULT '',
   word_count  INTEGER NOT NULL DEFAULT 0,
   status      TEXT NOT NULL DEFAULT 'draft',
+  contract_version INTEGER NOT NULL DEFAULT 0,
+  stale       INTEGER NOT NULL DEFAULT 0,
+  stale_reason TEXT NOT NULL DEFAULT '',
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_chapters_project_idx ON chapters(project_id, idx);
+
+-- 章节依赖：这一章引用了谁 / 哪条线索 / 哪条约束。
+-- 改这些对象时靠它反向查出"哪些章受影响"（stale 传播）。
+CREATE TABLE IF NOT EXISTS chapter_refs (
+  id         TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  chapter_id TEXT NOT NULL,
+  ref_type   TEXT NOT NULL,   -- character | thread | constraint
+  ref_key    TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chapter_refs_uniq
+  ON chapter_refs(project_id, chapter_id, ref_type, ref_key);
+CREATE INDEX IF NOT EXISTS idx_chapter_refs_lookup
+  ON chapter_refs(project_id, ref_type, ref_key);
 
 -- 情境记忆：不属于角色自身、但需要在最近几章里"接得上"的事实。
 -- 与 characters.state 的分界线：角色离开后依然成立的事实 → 放这里。
@@ -176,6 +194,9 @@ export function getDb(): DatabaseSync {
   // 只加列、不删列、不改类型——破坏性变更走显式迁移脚本。
   ensureColumn(db, "characters", "last_seen_chapter", "INTEGER");
   ensureColumn(db, "chapters", "summary", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "chapters", "contract_version", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "chapters", "stale", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "chapters", "stale_reason", "TEXT NOT NULL DEFAULT ''");
   // 阶段 1/2：Story Bible 与卷纲
   ensureColumn(db, "projects", "theme", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "projects", "reading_experience", "TEXT NOT NULL DEFAULT ''");
@@ -300,6 +321,9 @@ export type ChapterRow = {
   summary: string;
   word_count: number;
   status: string;
+  contract_version: number;
+  stale: number;
+  stale_reason: string;
   created_at: string;
   updated_at: string;
 };
