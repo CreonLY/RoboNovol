@@ -118,6 +118,24 @@ export function llmJudgedConstraints(
   );
 }
 
+/**
+ * 同一条约束只保留最严重的判定（fail > unclear > pass）。
+ *
+ * 真实踩过：模型对同一条约束返回了 fail 和 pass 各一条，导致决策在 rewrite/block 之间反复。
+ * 抽成纯函数是为了能被 eval 直接测——判定逻辑不该只能靠调模型来验证。
+ */
+export function canonicalizeVerdicts(raw: Verdict[]): Verdict[] {
+  const rank: Record<string, number> = { pass: 0, unclear: 1, fail: 2 };
+  const map = new Map<string, Verdict>();
+  for (const v of raw) {
+    const prev = map.get(v.constraintId);
+    if (!prev || (rank[v.status] ?? 0) > (rank[prev.status] ?? 0)) {
+      map.set(v.constraintId, v);
+    }
+  }
+  return [...map.values()];
+}
+
 export type Decision = {
   action: "accept" | "rewrite" | "block";
   reasons: string[];

@@ -106,6 +106,15 @@ npm run dev          # http://127.0.0.1:3000
 {"type":"error","message":"..."}
 ```
 
+## 回归测试
+
+```powershell
+npm run eval
+```
+
+19 条断言，覆盖契约校验（角色/线索/义务引用、字段长度）、决策优先级（block > rewrite > accept）、判定去重、标题归一化。**全部打在纯函数上，不调模型**，几秒出结果。
+每一条都对应一次真实踩过的坑；改 prompt 或契约前先跑一遍。
+
 ## 环境说明
 
 - 包管理用 **npm**（Node 自带）。Node 25+ 已移除 corepack，`corepack enable` 不存在。

@@ -4,6 +4,7 @@ import { callChat, callStructured, type ChatMessage } from "../llm/gateway";
 import type { Constraint } from "../project/manifest";
 import type { ChapterOutline, Obligation } from "./schemas";
 import {
+  canonicalizeVerdicts,
   llmJudgedConstraints,
   type CritiqueContext,
   type Verdict,
@@ -109,18 +110,10 @@ export async function critiqueWithLLM(args: {
   });
 
   // 去重：同一条约束只保留最严重的判定（fail > unclear > pass）。
-  // 真实踩过：模型对同一条约束返回了 fail 和 pass 各一条，导致决策在 rewrite/block 之间反复。
-  const rank: Record<string, number> = { pass: 0, unclear: 1, fail: 2 };
-  const canonical = new Map<string, Verdict>();
-  for (const v of res.data.verdicts) {
-    const mapped: Verdict = { ...v, source: "llm" as const };
-    const prev = canonical.get(v.constraintId);
-    if (!prev || rank[v.status] > rank[prev.status]) {
-      canonical.set(v.constraintId, mapped);
-    }
-  }
-
-  return [...canonical.values()];
+  // 逻辑在 critic-core.canonicalizeVerdicts，这里只负责把 source 标上。
+  return canonicalizeVerdicts(
+    res.data.verdicts.map((v) => ({ ...v, source: "llm" as const })),
+  );
 }
 
 /** 定向重写的提示词：只修被判 fail 的部分，别把写对的一起改坏。 */
