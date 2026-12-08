@@ -223,6 +223,22 @@ export function nowIso(): string {
   return new Date().toISOString();
 }
 
+/**
+ * 关闭连接并清掉缓存。仅供测试/CLI 使用——
+ * 常驻的 Next 进程不需要也不应该调它。
+ * Windows 上不关连接就删不掉库文件（文件锁），eval 的临时库会残留。
+ */
+export function closeDb(): void {
+  const db = globalThis.__novelHelperDb;
+  if (!db) return;
+  try {
+    db.close();
+  } catch {
+    // 已经关了
+  }
+  globalThis.__novelHelperDb = undefined;
+}
+
 export function newId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
 }

@@ -11,7 +11,7 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "eval": "node scripts/eval.mjs"
+    "eval": "node --import ./scripts/register-ts.mjs scripts/eval.mjs"
   },
   "dependencies": {
     "next": "^15.5.0",
