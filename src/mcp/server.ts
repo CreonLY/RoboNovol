@@ -26,6 +26,16 @@ import {
  * 需要日志请写 stderr。
  */
 
+// 外部客户端（Claude Desktop / Cursor）启动子进程时 cwd 不一定是项目根。
+// 不修正的话 SQLite 会在别人的工作目录里新建一个空库——静默的灾难。
+import path from "node:path";
+
+const PROJECT_ROOT = path.resolve(import.meta.dirname, "../..");
+if (process.cwd() !== PROJECT_ROOT) {
+  process.chdir(PROJECT_ROOT);
+}
+process.env.NOVELHELPER_DATA_DIR ??= path.join(PROJECT_ROOT, "data");
+
 const server = new McpServer({ name: "novelhelper", version: "0.1.0" });
 
 const text = (data: unknown) => ({

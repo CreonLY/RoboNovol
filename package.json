@@ -1,4 +1,4 @@
-{
+﻿{
   "name": "novel-helper",
   "version": "0.1.0",
   "private": true,
@@ -12,7 +12,7 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "eval": "node --import ./scripts/register-ts.mjs scripts/eval.mjs",
-    "mcp": "node --import ./scripts/register-ts.mjs src/mcp/server.ts"
+    "mcp": "node mcp-server.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
