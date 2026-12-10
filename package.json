@@ -11,9 +11,11 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "eval": "node --import ./scripts/register-ts.mjs scripts/eval.mjs"
+    "eval": "node --import ./scripts/register-ts.mjs scripts/eval.mjs",
+    "mcp": "node --import ./scripts/register-ts.mjs src/mcp/server.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "next": "^15.5.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
