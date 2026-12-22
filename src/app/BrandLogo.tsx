@@ -74,10 +74,10 @@ export function BrandLogo({ suffix, href }: BrandLogoProps) {
       </svg>
 
       <span className="brand-wordmark">
-        R<span className="brand-o-robo">O</span>b<span className="brand-o-robo">O</span>
-        N<span className="brand-o-novo">O</span>
+        R<span className="brand-o-robo">o</span>b<span className="brand-o-robo">o</span>
+        N<span className="brand-o-novo">o</span>
         <span className="brand-v-bridge">v</span>
-        <span className="brand-o-novo">O</span>l
+        <span className="brand-o-novo">o</span>l
       </span>
       {suffix && <span className="brand-suffix">· {suffix}</span>}
     </span>
