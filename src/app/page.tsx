@@ -1,8 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ModelConfigPatch, RoleName, RoleOverride } from "@/lib/config";
+import type { RoleName, RoleOverride } from "@/lib/config";
 import type { AgentEvent } from "@/lib/agent/events";
+import type { ChapterSnapshot, WorkspaceTree } from "@/lib/workspace";
+import { useI18n } from "@/lib/i18n";
+import { ThemeToggle } from "./ThemeToggle";
 
 type PublicCfg = {
   baseUrl: string;
@@ -13,15 +16,6 @@ type PublicCfg = {
   roles: Partial<Record<RoleName, RoleOverride>>;
   hasApiKey: boolean;
   apiKeyHint: string;
-};
-
-type Preset = {
-  id: string;
-  label: string;
-  baseUrl: string;
-  model: string;
-  jsonMode: boolean;
-  note: string;
 };
 
 type ProjectView = {
@@ -100,35 +94,9 @@ const DEFAULT_CFG: PublicCfg = {
   apiKeyHint: "",
 };
 
-/**
- * 视图对象 → 写命令。
- *
- * 只挑可写字段，绝不 `{ ...cfg }`：
- * PublicCfg 里的 hasApiKey / apiKeyHint 是服务端派生出来的只读字段，回传回去
- * 就是"把 response 当 request"，服务端 strict 契约会直接拒掉。
- *
- * 这里用 ModelConfigPatch 标注返回类型，而不是手写一个匿名对象——
- * 一旦将来服务端加了字段、前端漏了同步，tsc 会在这里报错，而不是等用户点保存时 422。
- */
-function toModelConfigPatch(cfg: PublicCfg, apiKey: string): ModelConfigPatch {
-  const patch: ModelConfigPatch = {
-    baseUrl: cfg.baseUrl,
-    model: cfg.model,
-    temperature: cfg.temperature,
-    maxTokens: cfg.maxTokens,
-    jsonMode: cfg.jsonMode,
-    roles: cfg.roles,
-  };
-  const key = apiKey.trim();
-  // 空串不发：语义是"不修改密钥"，省略字段比发空串更不容易被误解析
-  if (key) patch.apiKey = key;
-  return patch;
-}
-
 export default function Home() {
+  const { t } = useI18n();
   const [cfg, setCfg] = useState<PublicCfg>(DEFAULT_CFG);
-  const [presets, setPresets] = useState<Preset[]>([]);
-  const [apiKey, setApiKey] = useState("");
 
   const [project, setProject] = useState<ProjectView>({
     id: "",
@@ -144,6 +112,14 @@ export default function Home() {
   const [intentIds, setIntentIds] = useState("");
   const [resumeId, setResumeId] = useState("");
   const [skipApproval, setSkipApproval] = useState(false);
+  const [autoPolish, setAutoPolish] = useState(true);
+  const [polishing, setPolishing] = useState(false);
+  const [topTab, setTopTab] = useState<"workbench" | "world">("workbench");
+  const [wsTree, setWsTree] = useState<WorkspaceTree | null>(null);
+  const [creatingProj, setCreatingProj] = useState(false);
+  const [newProjTitle, setNewProjTitle] = useState("");
+  const [newProjGenre, setNewProjGenre] = useState("");
+  const [newProjManifest, setNewProjManifest] = useState("projects/starmerc/constraints.json");
   const [approval, setApproval] = useState<{
     chapterId: string;
     chapterIdx: number;
@@ -155,6 +131,73 @@ export default function Home() {
     beatsText: string;
   } | null>(null);
   const [world, setWorld] = useState<WorldState | null>(null);
+  const [cardList, setCardList] = useState<
+    Array<{ serialNumber: string; kind: "style" | "structure"; id: string; version: string; name: string }>
+  >([]);
+  const [cardBindings, setCardBindings] = useState<
+    Array<{ cardSerial: string; kind: "style" | "structure"; slot: "primary" | "secondary" }>
+  >([]);
+
+  const loadCards = useCallback(async () => {
+    try {
+      const res = await fetch("/api/cards");
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        cards?: Array<{
+          serialNumber: string;
+          kind: "style" | "structure";
+          id: string;
+          version: string;
+          name: string;
+        }>;
+        bindings?: Array<{
+          cardSerial: string;
+          kind: "style" | "structure";
+          slot: "primary" | "secondary";
+        }>;
+      };
+      setCardList(data.cards ?? []);
+      setCardBindings(data.bindings ?? []);
+    } catch {
+      // 卡片状态加载失败不影响主流程
+    }
+  }, []);
+
+  const setCardSlot = async (
+    kind: "style" | "structure",
+    slot: "primary" | "secondary",
+    cardSerial: string,
+  ) => {
+    const body = cardSerial
+      ? { action: "bind", cardSerial, slot }
+      : { action: "unbind", kind, slot };
+    const res = await fetch("/api/cards", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = (await res.json()) as {
+      error?: string;
+      warnings?: string[];
+      snapshot?: { cards?: typeof cardList; bindings?: typeof cardBindings };
+    };
+    if (!res.ok) {
+      setNotice(`挂卡失败：${data.error ?? res.status}`);
+      return;
+    }
+    if (data.snapshot) {
+      setCardList(data.snapshot.cards ?? []);
+      setCardBindings(data.snapshot.bindings ?? []);
+    } else {
+      await loadCards();
+    }
+    setNotice(
+      cardSerial
+        ? `已挂载${kind === "style" ? "风格" : "结构"}卡` +
+            (data.warnings?.length ? `（${data.warnings.join("；")}）` : "")
+        : `已卸下${kind === "style" ? "风格" : "结构"}卡`,
+    );
+  };
 
   const loadWorld = useCallback(async () => {
     try {
@@ -234,7 +277,13 @@ export default function Home() {
   const [logs, setLogs] = useState<LogLine[]>([]);
   const [usage, setUsage] = useState<{ prompt: number; completion: number } | null>(null);
   const [verdicts, setVerdicts] = useState<
-    { constraintId: string; status: "pass" | "fail" | "unclear"; why: string; evidence: string }[]
+    {
+      constraintId: string;
+      status: "pass" | "fail" | "unclear";
+      why: string;
+      evidence: string;
+      panel?: "code" | "rules" | "info-boundary" | "beats";
+    }[]
   >([]);
   const [decision, setDecision] = useState("");
   const [stateInfo, setStateInfo] = useState<
@@ -260,6 +309,95 @@ export default function Home() {
     ]);
   }, []);
 
+  const applySnapshot = useCallback((tree: WorkspaceTree, snap: ChapterSnapshot) => {
+    setWsTree(tree);
+    setChapterIdx(snap.chapterIdx);
+    setBrief(snap.brief);
+    setDraft(snap.draft);
+    setOutline(snap.outline);
+    setSteps(snap.steps);
+    setVerdicts(snap.verdicts);
+    setDecision(snap.decision);
+    setUsage(snap.usage);
+    setResumeId(tree.defaultResumeRunId);
+    if (snap.pendingApproval) {
+      const ol = snap.pendingApproval.outline;
+      setApproval({
+        chapterId: snap.pendingApproval.chapterId,
+        chapterIdx: snap.pendingApproval.chapterIdx,
+        outline: ol as unknown as Record<string, unknown>,
+        title: ol.title,
+        coreEvent: ol.coreEvent,
+        hook: ol.hook,
+        targetWords: ol.targetWords,
+        beatsText: (ol.beats ?? []).join("\n"),
+      });
+      setTab("outline");
+    } else {
+      setApproval(null);
+    }
+  }, []);
+
+  const loadWorkspace = useCallback(
+    async (opts: { restoreEditor?: boolean } = {}) => {
+      try {
+        const res = await fetch("/api/workspace");
+        if (!res.ok) return;
+        const data = (await res.json()) as { tree: WorkspaceTree; snapshot: ChapterSnapshot };
+        if (opts.restoreEditor) {
+          applySnapshot(data.tree, data.snapshot);
+        } else {
+          setWsTree(data.tree);
+          if (data.tree.defaultResumeRunId) {
+            setResumeId((prev) => prev || data.tree.defaultResumeRunId);
+          }
+        }
+      } catch {
+        // 工作台树加载失败不影响主流程
+      }
+    },
+    [applySnapshot],
+  );
+
+  const reloadProjectBundle = useCallback(async () => {
+    const pRes = await fetch("/api/project");
+    if (pRes.ok) {
+      const p = (await pRes.json()) as { project: ProjectView };
+      setProject(p.project);
+    }
+    await Promise.all([loadWorld(), loadCards()]);
+  }, [loadWorld, loadCards]);
+
+  const wsAction = async (body: Record<string, unknown>, msg?: string) => {
+    if (running) {
+      setNotice("当前有生成任务正在运行，请先停止后再切换项目或章节");
+      return;
+    }
+    try {
+      const res = await fetch("/api/workspace", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        tree?: WorkspaceTree;
+        snapshot?: ChapterSnapshot;
+      };
+      if (!res.ok || !data.tree || !data.snapshot) {
+        setNotice(`切换失败：${data.error ?? res.status}`);
+        return;
+      }
+      applySnapshot(data.tree, data.snapshot);
+      if (body.action === "switch-project" || body.action === "create-project") {
+        await reloadProjectBundle();
+      }
+      if (msg) setNotice(msg);
+    } catch (e) {
+      setNotice(`切换失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
   useEffect(() => {
     void (async () => {
       try {
@@ -268,39 +406,23 @@ export default function Home() {
           fetch("/api/project").then((r) => r.json()),
         ]);
         setCfg({ ...DEFAULT_CFG, ...s.config });
-        setPresets(s.presets ?? []);
         setProject(p.project);
+        await loadWorkspace({ restoreEditor: true });
       } catch (e) {
         log(`初始化失败：${e instanceof Error ? e.message : String(e)}`);
       }
     })();
-  }, [log]);
+  }, [log, loadWorkspace]);
 
   useEffect(() => {
     void loadWorld();
-  }, [loadWorld]);
+    void loadCards();
+  }, [loadWorld, loadCards]);
 
   useEffect(() => {
     const el = draftRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [draft]);
-
-  const saveCfg = async () => {
-    setNotice("");
-    const res = await fetch("/api/settings", {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(toModelConfigPatch(cfg, apiKey)),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setNotice(data.error + "：" + (data.issues ?? []).join("；"));
-      return;
-    }
-    setCfg({ ...DEFAULT_CFG, ...data.config });
-    setApiKey("");
-    setNotice("模型配置已保存");
-  };
 
   const saveProject = async () => {
     setNotice("");
@@ -320,11 +442,8 @@ export default function Home() {
       return;
     }
     setProject(data.project);
-    setNotice("作品设定已保存");
-  };
-
-  const applyPreset = (p: Preset) => {
-    setCfg((prev) => ({ ...prev, baseUrl: p.baseUrl, model: p.model, jsonMode: p.jsonMode }));
+    setNotice(t("project.saved"));
+    void loadWorkspace({ restoreEditor: false });
   };
 
   const resetRunState = () => {
@@ -389,6 +508,7 @@ export default function Home() {
           chapterIdx,
           brief,
           skipApproval,
+          autoPolish,
           intent: {
             mode: policy,
             constraintIds:
@@ -541,6 +661,7 @@ export default function Home() {
         });
         setTab("outline");
         log("章纲待批准：改完点「批准并继续」");
+        void loadWorkspace({ restoreEditor: false });
         break;
       }
       case "delta":
@@ -569,6 +690,14 @@ export default function Home() {
         setDraft(ev.text);
         log(`低于下限，已扩写至 ${ev.words} 字${ev.met ? "" : "（仍未达标）"}`);
         break;
+      case "polished":
+        setDraft(ev.text);
+        log(
+          `去 AI 味润色（${ev.model}）：Slop ${ev.beforeScore} → ${ev.afterScore}，` +
+            `修改 ${ev.replaced} 段` +
+            (ev.rolledBack > 0 ? `，守卫回滚 ${ev.rolledBack} 段` : ""),
+        );
+        break;
       case "state":
         setStateInfo({
           chars: ev.updatedCharacters,
@@ -594,10 +723,12 @@ export default function Home() {
         log(`完成：${ev.words} 字`);
         setNotice(`第 ${ev.chapterIdx} 章已生成，共 ${ev.words} 字`);
         void loadWorld();
+        void loadWorkspace({ restoreEditor: false });
         break;
       case "error":
         log(`错误：${ev.message}`);
         setNotice(`生成失败：${ev.message}`);
+        void loadWorkspace({ restoreEditor: false });
         break;
       default: {
         // 穷尽性检查：新增事件类型而这里没处理时，这一行会编译报错
@@ -607,149 +738,303 @@ export default function Home() {
     }
   };
 
+  const manualPolish = async () => {
+    if (!draft.trim() || polishing || running) return;
+    setPolishing(true);
+    setNotice("正在按活跃去 AI 味规则包做段落级局部润色…");
+    try {
+      const res = await fetch("/api/slop", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "polish-text", text: draft, chapterIdx }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        text?: string;
+        replaced?: number;
+        rolledBack?: Array<{ paragraphIndex: number; reason: string }>;
+        beforeScore?: number;
+        afterScore?: number;
+        model?: string;
+      };
+      if (!res.ok) throw new Error(data.error ?? String(res.status));
+      if (data.text) setDraft(data.text);
+      const rbCount = data.rolledBack?.length ?? 0;
+      const msg =
+        (data.replaced ?? 0) > 0
+          ? `局部去味完成（${data.model}）：Slop ${data.beforeScore} → ${data.afterScore}，改写 ${data.replaced} 段${rbCount ? `（守卫回滚 ${rbCount} 段）` : ""}`
+          : `当前正文 Slop=${data.beforeScore ?? 0}，无需改动${rbCount ? `（${rbCount} 段未过守卫已保留原文）` : ""}`;
+      setNotice(msg);
+      log(msg);
+    } catch (e) {
+      const msg = `去味润色失败：${e instanceof Error ? e.message : String(e)}`;
+      setNotice(msg);
+      log(msg);
+    } finally {
+      setPolishing(false);
+    }
+  };
+
   return (
     <main className="app">
-      <header className="topbar">
-        <h1>NovelHelper</h1>
-        <span className="sub">分层上下文 · 故事状态机 · 契约校验</span>
-        <span className="spacer" />
-        <a className="btn" href="/bible">
-          故事设定
-        </a>
-        <span className={"badge " + (cfg.hasApiKey ? "ok" : "warn")}>
-          {cfg.hasApiKey ? `模型已配置 ${cfg.apiKeyHint}` : "模型未配置"}
-        </span>
-      </header>
+      <div className="sticky-header">
+        <header className="topbar">
+          <h1>{t("app.name")}</h1>
+          <span className="sub">{t("app.subtitle")}</span>
+          <div className="row" style={{ gap: 6, marginLeft: 8 }}>
+            <button
+              className={"btn " + (topTab === "workbench" ? "primary" : "")}
+              type="button"
+              onClick={() => setTopTab("workbench")}
+            >
+              {t("nav.workbench")}
+            </button>
+            <button
+              className={"btn " + (topTab === "world" ? "primary" : "")}
+              type="button"
+              onClick={() => {
+                setTopTab("world");
+                void loadWorld();
+              }}
+            >
+              {t("nav.world")}
+              {world && ` (${t("tree.chaptersCount", { n: world.currentChapter })})`}
+              {world && world.staleChapters.length > 0 && ` · ${world.staleChapters.length} ${t("tree.staleBadge")}`}
+            </button>
+          </div>
+          <span className="spacer" />
+          <a className="btn" href="/bible">
+            {t("nav.bible")}
+          </a>
+          <a className="btn" href="/cards">
+            {t("nav.cards")}
+          </a>
+          <a className="btn" href="/settings">
+            {t("nav.settings")}
+          </a>
+          <ThemeToggle />
+          <a
+            href="/settings"
+            className={"badge " + (cfg.hasApiKey ? "ok" : "warn")}
+            style={{ textDecoration: "none" }}
+            title={t("nav.settings")}
+          >
+            {cfg.hasApiKey
+              ? t("model.configured", { hint: cfg.apiKeyHint })
+              : t("model.unconfigured")}
+          </a>
+        </header>
 
+        <nav className="breadcrumb-bar" aria-label="Breadcrumb">
+          <span>{project.title || t("app.name")}</span>
+          <span>/</span>
+          <span className={topTab === "world" ? "crumb-active" : ""}>
+            {topTab === "world" ? t("nav.world") : t("nav.workbench")}
+          </span>
+          {topTab === "workbench" && (() => {
+            const activeProj = wsTree?.projects.find((p) => p.id === wsTree.activeProjectId);
+            const activeCh = activeProj?.chapters.find((c) => c.id === wsTree?.activeChapterId);
+            return (
+              <>
+                <span>/</span>
+                <span className="crumb-active">
+                  {activeCh
+                    ? t("tree.chapterRow", { idx: activeCh.idx, title: activeCh.title })
+                    : t("tree.newChapter", { idx: chapterIdx })}
+                </span>
+              </>
+            );
+          })()}
+          <span className="spacer" />
+          {notice && <span className="badge warn">{notice}</span>}
+        </nav>
+      </div>
+
+      {topTab === "workbench" && (
       <div className="grid">
-        {/* ── 左列：配置 ─────────────────────────────────────────── */}
-        <div className="col">
+        {/* ── 左列（随屏浮动固定）：项目管理树 + 作品设定 + 卡片挂载 ── */}
+        <div className="col sticky-sidebar">
           <section className="card">
             <h2>
-              模型网关
-              <span className="badge">{cfg.model}</span>
+              {t("tree.title")}
+              <button
+                className="btn mini"
+                type="button"
+                onClick={() => setCreatingProj((v) => !v)}
+              >
+                {creatingProj ? t("tree.cancel") : t("tree.newProject")}
+              </button>
             </h2>
 
-            {presets.length > 0 && (
-              <div className="row" style={{ marginBottom: 12 }}>
-                {presets.map((p) => (
-                  <button
-                    key={p.id}
-                    className="btn"
-                    title={p.note}
-                    onClick={() => applyPreset(p)}
-                    type="button"
-                  >
-                    {p.label}
-                  </button>
-                ))}
+            {creatingProj && (
+              <div className="edit-box" style={{ marginBottom: 10 }}>
+                <label className="hint">{t("tree.newProjTitle")}</label>
+                <input
+                  value={newProjTitle}
+                  onChange={(e) => setNewProjTitle(e.target.value)}
+                  placeholder={t("tree.newProjTitlePlaceholder")}
+                />
+                <label className="hint" style={{ marginTop: 6 }}>
+                  {t("tree.newProjGenre")}
+                </label>
+                <input
+                  value={newProjGenre}
+                  onChange={(e) => setNewProjGenre(e.target.value)}
+                  placeholder={t("tree.newProjGenrePlaceholder")}
+                />
+                <label className="hint" style={{ marginTop: 6 }}>
+                  {t("tree.newProjManifest")}
+                </label>
+                <select
+                  value={newProjManifest}
+                  onChange={(e) => setNewProjManifest(e.target.value)}
+                >
+                  {(wsTree?.availableManifests ?? []).map((m) => (
+                    <option key={m.relPath} value={m.relPath}>
+                      {m.label} ({m.relPath})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  className="btn primary mini"
+                  style={{ marginTop: 8 }}
+                  type="button"
+                  onClick={() => {
+                    if (!newProjTitle.trim()) return;
+                    void wsAction(
+                      {
+                        action: "create-project",
+                        title: newProjTitle.trim(),
+                        genre: newProjGenre.trim(),
+                        manifestPath: newProjManifest,
+                      },
+                      `${newProjTitle.trim()}`,
+                    );
+                    setNewProjTitle("");
+                    setNewProjGenre("");
+                    setCreatingProj(false);
+                  }}
+                >
+                  {t("tree.createAndEnter")}
+                </button>
               </div>
             )}
 
-            <div className="field">
-              <label>Base URL（OpenAI 兼容端点）</label>
-              <input
-                className="mono"
-                value={cfg.baseUrl}
-                onChange={(e) => setCfg({ ...cfg, baseUrl: e.target.value })}
-              />
-            </div>
+            <div className="tree">
+              {!wsTree && <span className="muted">{t("tree.loading")}</span>}
+              {(wsTree?.projects ?? []).map((p) => {
+                const isActiveProj = p.id === wsTree?.activeProjectId;
+                return (
+                  <div
+                    key={p.id}
+                    className={"tree-project " + (isActiveProj ? "active" : "")}
+                  >
+                    <div
+                      className="tree-head"
+                      onClick={() => {
+                        if (!isActiveProj) {
+                          void wsAction(
+                            { action: "switch-project", projectId: p.id },
+                            p.title,
+                          );
+                        }
+                      }}
+                    >
+                      <span>{isActiveProj ? "📂" : "📁"}</span>
+                      <strong>{p.title}</strong>
+                      <span className="spacer" />
+                      <span className="badge">{t("tree.chaptersCount", { n: p.chapterCount })}</span>
+                    </div>
 
-            <div className="field">
-              <label>模型名</label>
-              <input
-                className="mono"
-                value={cfg.model}
-                onChange={(e) => setCfg({ ...cfg, model: e.target.value })}
-              />
-            </div>
+                    {isActiveProj && (
+                      <div className="tree-folder">
+                        <div className="tree-folder-title">
+                          {t("tree.chaptersFolder")}
+                        </div>
+                        {p.chapters.length === 0 && (
+                          <span className="hint" style={{ paddingLeft: 8 }}>
+                            {t("tree.noChapters")}
+                          </span>
+                        )}
+                        {p.chapters.map((ch) => {
+                          const isCurrent = wsTree?.activeChapterId === ch.id;
+                          return (
+                            <button
+                              key={ch.id}
+                              type="button"
+                              className={"tree-item " + (isCurrent ? "active" : "")}
+                              onClick={() =>
+                                void wsAction(
+                                  { action: "select-chapter", chapterId: ch.id },
+                                  t("tree.chapterRow", { idx: ch.idx, title: ch.title }),
+                                )
+                              }
+                            >
+                              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {t("tree.chapterRow", { idx: ch.idx, title: ch.title })}
+                              </span>
+                              <span className="row" style={{ gap: 4, flexWrap: "nowrap" }}>
+                                {ch.stale && <span className="badge warn">{t("tree.staleBadge")}</span>}
+                                <span className="muted" style={{ fontSize: 11 }}>
+                                  {ch.wordCount > 0 ? t("tree.wordsSuffix", { n: ch.wordCount }) : ch.status}
+                                </span>
+                              </span>
+                            </button>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          className={
+                            "tree-item " + (wsTree?.activeChapterId === null ? "active" : "")
+                          }
+                          onClick={() =>
+                            void wsAction(
+                              { action: "new-chapter" },
+                              p.maxChapterIdx > 0
+                                ? t("tree.newChapterAfter", { idx: p.maxChapterIdx + 1, prev: p.maxChapterIdx })
+                                : t("tree.newChapter", { idx: p.maxChapterIdx + 1 }),
+                            )
+                          }
+                        >
+                          <span>
+                            {p.maxChapterIdx > 0
+                              ? t("tree.newChapterAfter", { idx: p.maxChapterIdx + 1, prev: p.maxChapterIdx })
+                              : t("tree.newChapter", { idx: p.maxChapterIdx + 1 })}
+                          </span>
+                        </button>
 
-            <div className="field">
-              <label>API Key{cfg.hasApiKey ? "（留空表示不修改）" : ""}</label>
-              <input
-                className="mono"
-                type="password"
-                placeholder={cfg.hasApiKey ? "已保存，留空即沿用" : "sk-..."}
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-              />
+                        <div className="tree-folder-title">{t("tree.assetsFolder")}</div>
+                        <a className="tree-item" href="/bible" style={{ textDecoration: "none" }}>
+                          <span>{t("tree.storyBible")}</span>
+                          <span className="muted" style={{ fontSize: 11 }}>
+                            {p.bibleStatus}/{p.volumeStatus}
+                          </span>
+                        </a>
+                        <a className="tree-item" href="/cards" style={{ textDecoration: "none" }}>
+                          <span>{t("tree.cardsAssets")}</span>
+                          <span className="muted" style={{ fontSize: 11 }}>
+                            {t("tree.cardsBound", { n: p.boundCardCount })}
+                          </span>
+                        </a>
+                        <div className="tree-item" style={{ cursor: "default" }} title={p.manifestPath}>
+                          <span>{t("tree.constraintsFile")}</span>
+                          <span className="muted mono" style={{ fontSize: 10 }}>
+                            {p.manifestPath.split("/").slice(-2).join("/")}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-
-            <div className="row">
-              <div className="field grow">
-                <label>温度</label>
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  max="2"
-                  value={cfg.temperature}
-                  onChange={(e) => setCfg({ ...cfg, temperature: Number(e.target.value) })}
-                />
-              </div>
-              <div className="field grow">
-                <label>max_tokens</label>
-                <input
-                  type="number"
-                  min="256"
-                  max="65536"
-                  value={cfg.maxTokens}
-                  onChange={(e) => setCfg({ ...cfg, maxTokens: Number(e.target.value) })}
-                />
-              </div>
-            </div>
-
-            <div className="row" style={{ marginBottom: 12 }}>
-              <label className="hint" style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                <input
-                  type="checkbox"
-                  style={{ width: "auto" }}
-                  checked={cfg.jsonMode}
-                  onChange={(e) => setCfg({ ...cfg, jsonMode: e.target.checked })}
-                />
-                端点支持 response_format: json_object
-              </label>
-            </div>
-
-            <div className="field">
-              <label>分角色模型（留空 = 用默认）</label>
-              {(["outline", "draft", "critic", "extract"] as const).map((role) => (
-                <div className="row" key={role} style={{ marginBottom: 6 }}>
-                  <span className="muted" style={{ width: 64, fontSize: 12 }}>
-                    {role}
-                  </span>
-                  <input
-                    className="mono grow"
-                    placeholder={cfg.model}
-                    value={cfg.roles?.[role]?.model ?? ""}
-                    onChange={(e) => {
-                      const next = { ...cfg.roles };
-                      const v = e.target.value.trim();
-                      if (v) next[role] = { ...(next[role] ?? {}), model: v };
-                      else delete next[role];
-                      setCfg({ ...cfg, roles: next });
-                    }}
-                  />
-                </div>
-              ))}
-              <p className="hint">
-                outline / critic 用强模型、draft 用性价比模型，通常能省一半以上。
-              </p>
-            </div>
-
-            <button className="btn primary" onClick={() => void saveCfg()} type="button">
-              保存模型配置
-            </button>
-            <p className="hint" style={{ marginTop: 10 }}>
-              密钥只存在本地 SQLite（<code>data/novel.db</code>），不会回传到浏览器。
-            </p>
           </section>
 
           <section className="card">
-            <h2>作品设定</h2>
+            <h2>{t("project.title")}</h2>
 
             <div className="field">
-              <label>标题</label>
+              <label>{t("project.fieldTitle")}</label>
               <input
                 value={project.title}
                 onChange={(e) => setProject({ ...project, title: e.target.value })}
@@ -757,50 +1042,127 @@ export default function Home() {
             </div>
 
             <div className="field">
-              <label>题材</label>
+              <label>{t("project.fieldGenre")}</label>
               <input
-                placeholder="如：东方玄幻 / 都市异能 / 悬疑"
+                placeholder={t("project.fieldGenrePlaceholder")}
                 value={project.genre}
                 onChange={(e) => setProject({ ...project, genre: e.target.value })}
               />
             </div>
 
             <div className="field">
-              <label>核心设定（一两段说清世界规则与主线）</label>
+              <label>{t("project.fieldPremise")}</label>
               <textarea
                 value={project.premise}
                 onChange={(e) => setProject({ ...project, premise: e.target.value })}
-                placeholder="世界规则、力量体系、主角处境、主线冲突……"
+                placeholder={t("project.fieldPremisePlaceholder")}
               />
             </div>
 
             <div className="field">
-              <label>风格样本（贴 300~1500 字你自己的旧文或目标文风）</label>
+              <label>{t("project.fieldStyleSample")}</label>
               <textarea
                 className="mono"
                 value={project.styleSample}
                 onChange={(e) => setProject({ ...project, styleSample: e.target.value })}
-                placeholder="这段文字会作为 few-shot 影响句长、对话密度与语气，不会抄内容。"
+                placeholder={t("project.fieldStyleSamplePlaceholder")}
               />
             </div>
 
             <button className="btn" onClick={() => void saveProject()} type="button">
-              保存设定
+              {t("project.save")}
             </button>
+          </section>
+
+          <section className="card">
+            <h2>
+              {t("cardsPanel.title")}
+              <a className="badge" href="/cards" style={{ textDecoration: "none" }}>
+                {t("cardsPanel.openWorkshop")}
+              </a>
+            </h2>
+
+            {cardList.length === 0 ? (
+              <p className="sub" style={{ margin: 0 }}>
+                {t("cardsPanel.empty")}
+              </p>
+            ) : (
+              <>
+                <div className="field">
+                  <label>{t("cardsPanel.primaryStyle")}</label>
+                  <select
+                    value={
+                      cardBindings.find((b) => b.kind === "style" && b.slot === "primary")
+                        ?.cardSerial ?? ""
+                    }
+                    onChange={(e) => void setCardSlot("style", "primary", e.target.value)}
+                  >
+                    <option value="">{t("cardsPanel.noneStyle")}</option>
+                    {cardList
+                      .filter((c) => c.kind === "style")
+                      .map((c) => (
+                        <option key={c.serialNumber} value={c.serialNumber}>
+                          {c.name} ({c.id}@{c.version})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+
+                <div className="field">
+                  <label>{t("cardsPanel.secondaryStyle")}</label>
+                  <select
+                    value={
+                      cardBindings.find((b) => b.kind === "style" && b.slot === "secondary")
+                        ?.cardSerial ?? ""
+                    }
+                    onChange={(e) => void setCardSlot("style", "secondary", e.target.value)}
+                  >
+                    <option value="">{t("cardsPanel.noneSecondary")}</option>
+                    {cardList
+                      .filter((c) => c.kind === "style")
+                      .map((c) => (
+                        <option key={c.serialNumber} value={c.serialNumber}>
+                          {c.name} ({c.id}@{c.version})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+
+                <div className="field" style={{ marginBottom: 0 }}>
+                  <label>{t("cardsPanel.structureCard")}</label>
+                  <select
+                    value={
+                      cardBindings.find((b) => b.kind === "structure" && b.slot === "primary")
+                        ?.cardSerial ?? ""
+                    }
+                    onChange={(e) => void setCardSlot("structure", "primary", e.target.value)}
+                  >
+                    <option value="">{t("cardsPanel.noneStruct")}</option>
+                    {cardList
+                      .filter((c) => c.kind === "structure")
+                      .map((c) => (
+                        <option key={c.serialNumber} value={c.serialNumber}>
+                          {c.name} ({c.id}@{c.version})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </>
+            )}
           </section>
         </div>
 
-        {/* ── 右列：运行 ─────────────────────────────────────────── */}
+        {/* ── 右列：运行与全高输出 ─────────────────────────────────── */}
         <div className="col">
           <section className="card">
             <h2>
-              生成控制
+              {t("gen.title")}
               {notice && <span className="badge warn">{notice}</span>}
             </h2>
 
             <div className="row" style={{ marginBottom: 12 }}>
               <div className="field" style={{ width: 100, marginBottom: 0 }}>
-                <label>章序</label>
+                <label>{t("gen.chapterIdx")}</label>
                 <input
                   type="number"
                   min="1"
@@ -809,30 +1171,30 @@ export default function Home() {
                 />
               </div>
               <div className="field grow" style={{ marginBottom: 0 }}>
-                <label>本章要求（可空）</label>
+                <label>{t("gen.brief")}</label>
                 <input
                   value={brief}
                   onChange={(e) => setBrief(e.target.value)}
-                  placeholder="如：让主角第一次动用金手指，但代价要显现"
+                  placeholder={t("gen.briefPlaceholder")}
                 />
               </div>
               <div className="field" style={{ width: 168, marginBottom: 0 }}>
-                <label>本章约束意图</label>
+                <label>{t("gen.intent")}</label>
                 <select
                   value={policy}
                   onChange={(e) => setPolicy(e.target.value as "auto" | "none" | "must")}
                 >
-                  <option value="auto">auto · 模型判断</option>
-                  <option value="must">must · 必须触发</option>
-                  <option value="none">none · 不得违反</option>
+                  <option value="auto">{t("gen.intentAuto")}</option>
+                  <option value="must">{t("gen.intentMust")}</option>
+                  <option value="none">{t("gen.intentNone")}</option>
                 </select>
               </div>
               {policy === "must" && (
                 <div className="field" style={{ width: 180, marginBottom: 0 }}>
-                  <label>约束 id（逗号分隔）</label>
+                  <label>{t("gen.intentIds")}</label>
                   <input
                     className="mono"
-                    placeholder="vow-1"
+                    placeholder="equip-tier-cap / overclock-limit"
                     value={intentIds}
                     onChange={(e) => setIntentIds(e.target.value)}
                   />
@@ -845,7 +1207,20 @@ export default function Home() {
                   checked={skipApproval}
                   onChange={(e) => setSkipApproval(e.target.checked)}
                 />
-                跳过章纲批准
+                {t("gen.skipApproval")}
+              </label>
+              <label
+                className="hint"
+                style={{ display: "flex", gap: 6, alignItems: "center" }}
+                title={t("gen.autoPolishTip")}
+              >
+                <input
+                  type="checkbox"
+                  style={{ width: "auto" }}
+                  checked={autoPolish}
+                  onChange={(e) => setAutoPolish(e.target.checked)}
+                />
+                {t("gen.autoPolish")}
               </label>
               <button
                 className="btn primary"
@@ -854,7 +1229,7 @@ export default function Home() {
                 disabled={running || !cfg.hasApiKey}
                 type="button"
               >
-                {running ? "生成中…" : "生成本章"}
+                {running ? t("gen.running") : t("gen.start")}
               </button>
               {running && (
                 <button
@@ -863,20 +1238,33 @@ export default function Home() {
                   onClick={stop}
                   type="button"
                 >
-                  停止
+                  {t("gen.stop")}
                 </button>
               )}
             </div>
 
             <div className="row" style={{ marginBottom: 12 }}>
               <div className="field grow" style={{ marginBottom: 0 }}>
-                <label>续跑（粘贴 runId，从最后一个成功的 step 继续）</label>
-                <input
-                  className="mono"
-                  placeholder="run_4d75881adfe7432a"
+                <label>{t("gen.resumeLabel")}</label>
+                <select
                   value={resumeId}
                   onChange={(e) => setResumeId(e.target.value)}
-                />
+                >
+                  {(() => {
+                    const activeProj = wsTree?.projects.find(
+                      (p) => p.id === wsTree.activeProjectId,
+                    );
+                    const runs = activeProj?.runs ?? [];
+                    if (runs.length === 0) {
+                      return <option value="">{t("gen.resumeEmpty")}</option>;
+                    }
+                    return runs.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.label}
+                      </option>
+                    ));
+                  })()}
+                </select>
               </div>
               <button
                 className="btn"
@@ -885,7 +1273,7 @@ export default function Home() {
                 disabled={running || !resumeId.trim()}
                 type="button"
               >
-                续跑
+                {t("gen.resumeBtn")}
               </button>
             </div>
 
@@ -911,12 +1299,11 @@ export default function Home() {
           {approval && (
             <section className="card" style={{ borderColor: "var(--accent)" }}>
               <h2>
-                章纲待批准 · 第 {approval.chapterIdx} 章
-                <span className="badge warn">改完再点批准</span>
+                {t("approval.title", { idx: approval.chapterIdx })}
               </h2>
 
               <div className="field">
-                <label>章节标题</label>
+                <label>{t("approval.fieldTitle")}</label>
                 <input
                   value={approval.title}
                   onChange={(e) => setApproval({ ...approval, title: e.target.value })}
@@ -924,7 +1311,7 @@ export default function Home() {
               </div>
 
               <div className="field">
-                <label>核心事件</label>
+                <label>{t("approval.fieldCoreEvent")}</label>
                 <input
                   value={approval.coreEvent}
                   onChange={(e) => setApproval({ ...approval, coreEvent: e.target.value })}
@@ -932,7 +1319,7 @@ export default function Home() {
               </div>
 
               <div className="field">
-                <label>beats（每行一拍，顺序即写作顺序）</label>
+                <label>{t("approval.fieldBeats")}</label>
                 <textarea
                   className="mono"
                   style={{ minHeight: 130 }}
@@ -943,14 +1330,14 @@ export default function Home() {
 
               <div className="row">
                 <div className="field grow">
-                  <label>章末钩子</label>
+                  <label>{t("approval.fieldHook")}</label>
                   <input
                     value={approval.hook}
                     onChange={(e) => setApproval({ ...approval, hook: e.target.value })}
                   />
                 </div>
                 <div className="field" style={{ width: 120 }}>
-                  <label>目标字数</label>
+                  <label>{t("approval.fieldTargetWords")}</label>
                   <input
                     type="number"
                     value={approval.targetWords}
@@ -964,11 +1351,9 @@ export default function Home() {
               {Array.isArray(approval.outline.newCharacters) &&
                 (approval.outline.newCharacters as { name: string; role: string }[]).length > 0 && (
                   <p className="hint">
-                    本章新引入角色：
                     {(approval.outline.newCharacters as { name: string; role: string }[])
-                      .map((c) => `${c.name}（${c.role}）`)
-                      .join("、")}
-                    —— 批准后自动建档
+                      .map((c) => `${c.name} (${c.role})`)
+                      .join(" · ")}
                   </p>
                 )}
 
@@ -979,21 +1364,21 @@ export default function Home() {
                   onClick={() => void approve()}
                   disabled={running}
                 >
-                  批准并继续生成
+                  {t("approval.approveBtn")}
                 </button>
                 <button className="btn" type="button" onClick={() => setApproval(null)}>
-                  先放着
+                  {t("approval.laterBtn")}
                 </button>
               </div>
               <p className="hint" style={{ marginTop: 8 }}>
-                批准后按这份章纲写正文。obligations（约束义务）本次不可改，仍在下方章纲 JSON 里可查。
+                {t("approval.hint")}
               </p>
             </section>
           )}
 
-          <section className="card">
+          <section className="card output-card">
             <h2>
-              输出
+              {t("output.title")}
               {decision && (
                 <span
                   className={
@@ -1014,11 +1399,11 @@ export default function Home() {
             <div className="tabs">
               {(
                 [
-                  ["draft", "正文"],
-                  ["outline", "章纲"],
-                  ["verify", `校验${verdicts.length ? ` ${verdicts.filter((v) => v.status !== "pass").length}/${verdicts.length}` : ""}`],
-                  ["context", "上下文"],
-                  ["log", "日志"],
+                  ["draft", t("output.tabDraft")],
+                  ["outline", t("output.tabOutline")],
+                  ["verify", `${t("output.tabVerify")}${verdicts.length ? ` ${verdicts.filter((v) => v.status !== "pass").length}/${verdicts.length}` : ""}`],
+                  ["context", t("output.tabContext")],
+                  ["log", t("output.tabLog")],
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -1033,18 +1418,35 @@ export default function Home() {
             </div>
 
             {tab === "draft" && (
-              <div className="draft" ref={draftRef}>
-                {draft}
-              </div>
+              <>
+                {draft.trim().length > 0 && (
+                  <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+                    <span className="hint">
+                      {t("output.draftMeta", { n: draft.replace(/\s/g, "").length })}
+                    </span>
+                    <button
+                      className="btn mini"
+                      type="button"
+                      disabled={running || polishing || !cfg.hasApiKey}
+                      onClick={() => void manualPolish()}
+                    >
+                      {polishing ? t("output.polishing") : t("output.polishNow")}
+                    </button>
+                  </div>
+                )}
+                <div className="draft" ref={draftRef}>
+                  {draft}
+                </div>
+              </>
             )}
 
             {tab === "outline" && (
-              <pre className="pre">{outline ? JSON.stringify(outline, null, 2) : "（待生成）"}</pre>
+              <pre className="pre">{outline ? JSON.stringify(outline, null, 2) : t("output.waiting")}</pre>
             )}
 
             {tab === "verify" && (
               <div className="ctx">
-                {verdicts.length === 0 && <span className="muted">（待生成）</span>}
+                {verdicts.length === 0 && <span className="muted">{t("output.waiting")}</span>}
                 {verdicts.map((v) => (
                   <div key={v.constraintId} className="ctx-row" title={v.evidence}>
                     <span>
@@ -1060,6 +1462,17 @@ export default function Home() {
                       >
                         ●
                       </span>{" "}
+                      {v.panel && (
+                        <span className="badge" style={{ marginRight: 6, fontSize: 10 }}>
+                          {v.panel === "rules"
+                            ? t("panel.rules")
+                            : v.panel === "info-boundary"
+                              ? t("panel.infoBoundary")
+                              : v.panel === "beats"
+                                ? t("panel.beats")
+                                : t("panel.code")}
+                        </span>
+                      )}
                       {v.constraintId}
                     </span>
                     <span className="muted">{v.status}</span>
@@ -1069,7 +1482,7 @@ export default function Home() {
                   </div>
                 ))}
                 <p className="hint" style={{ marginTop: 8 }}>
-                  ● 绿=通过　黄=拿不准（需人工看一眼）　红=不通过
+                  {t("output.verdictLegend")}
                 </p>
 
                 {stateInfo && (
@@ -1091,11 +1504,11 @@ export default function Home() {
 
             {tab === "context" && (
               <div className="ctx">
-                {sections.length === 0 && <span className="muted">（待生成）</span>}
+                {sections.length === 0 && <span className="muted">{t("output.waiting")}</span>}
                 {sections.map((s) => {
                   const max = Math.max(...sections.map((x) => x.tokens), 1);
                   return (
-                    <div key={s.name} className="ctx-row" title={`${s.chars} 字符`}>
+                    <div key={s.name} className="ctx-row" title={`${s.chars} chars`}>
                       <span>
                         {s.optional ? "◇ " : "◆ "}
                         {s.name}
@@ -1111,34 +1524,36 @@ export default function Home() {
                   );
                 })}
                 <p className="hint" style={{ marginTop: 8 }}>
-                  ◆ 必保段（状态事实）　◇ 可裁剪段（预算不足时先砍）
+                  {t("output.contextLegend")}
                 </p>
               </div>
             )}
 
             {tab === "log" && (
               <pre className="pre">
-                {logs.map((l) => `${l.t}  ${l.text}`).join("\n") || "（暂无）"}
+                {logs.map((l) => `${l.t}  ${l.text}`).join("\n") || t("output.emptyLog")}
               </pre>
             )}
           </section>
         </div>
       </div>
+      )}
 
-      {/* ── 世界状态（只读投影） ─────────────────────────────────── */}
-      <section className="card" style={{ marginTop: 16 }}>
+      {/* ── 世界状态（顶级 Tab） ─────────────────────────────────── */}
+      {topTab === "world" && (
+      <section className="card">
         <h2>
-          世界状态
-          {world && <span className="badge">已写到第 {world.currentChapter} 章</span>}
+          {t("world.title")}
+          {world && <span className="badge">{t("world.currentChapter", { n: world.currentChapter })}</span>}
         </h2>
 
-        {!world && <span className="muted">加载中…</span>}
+        {!world && <span className="muted">{t("world.loading")}</span>}
 
         {world && (
           <div className="world-grid">
             {/* 角色 */}
             <div>
-              <div className="world-title">角色（{world.characters.length}）</div>
+              <div className="world-title">{t("world.characters", { n: world.characters.length })}</div>
               {world.characters.map((c) => (
                 <div key={c.id} className="world-item">
                   <div className="world-head">
@@ -1152,10 +1567,10 @@ export default function Home() {
                       }
                     >
                       {c.freshness === "active"
-                        ? "在场"
+                        ? t("world.active")
                         : c.freshness === "cooling"
-                          ? "退场"
-                          : "未出场"}
+                          ? t("world.cooling")
+                          : t("world.absent")}
                     </span>
                     <span className="spacer" />
                     <button
@@ -1163,7 +1578,7 @@ export default function Home() {
                       onClick={() => (editing === c.id ? setEditing(null) : startEdit(c))}
                       type="button"
                     >
-                      {editing === c.id ? "取消" : "编辑"}
+                      {editing === c.id ? t("world.cancel") : t("world.edit")}
                     </button>
                   </div>
                   <div className="hint" style={{ marginBottom: 4 }}>
@@ -1235,14 +1650,14 @@ export default function Home() {
                         type="button"
                         onClick={() => void saveEdit(c.id)}
                       >
-                        保存
+                        {t("world.save")}
                       </button>
                     </div>
                   ) : (
                     <>
                       {c.goal && (
                         <div className="world-kv">
-                          <span className="muted">目标</span>
+                          <span className="muted">{t("world.goal")}</span>
                           <span>{c.goal}</span>
                         </div>
                       )}
@@ -1260,33 +1675,32 @@ export default function Home() {
 
             {/* 线索 */}
             <div>
-              <div className="world-title">线索（{world.threads.length}）</div>
-              {world.threads.map((t) => (
-                <div key={t.id} className="world-item">
+              <div className="world-title">{t("world.threads", { n: world.threads.length })}</div>
+              {world.threads.map((th) => (
+                <div key={th.id} className="world-item">
                   <div className="world-head">
-                    <strong>{t.title}</strong>
-                    {t.overdue && <span className="badge err">逾期</span>}
+                    <strong>{th.title}</strong>
+                    {th.overdue && <span className="badge err">{t("world.overdue")}</span>}
                     <span className="spacer" />
                     <button
                       className="btn mini"
                       type="button"
-                      title="硬删除。只是不想看的话，应该改成 paid 或 dormant"
                       onClick={() => {
-                        if (window.confirm(`删除线索「${t.title}」？此操作不可撤销。`)) {
-                          void act({ action: "delete-thread", id: t.id });
+                        if (window.confirm(`${t("world.delete")} 「${th.title}」?`)) {
+                          void act({ action: "delete-thread", id: th.id });
                         }
                       }}
                     >
-                      删除
+                      {t("world.delete")}
                     </button>
                   </div>
                   <div className="hint">
-                    {t.status}
-                    {t.plantedChapter ? ` · 埋于第 ${t.plantedChapter} 章` : ""}
-                    {t.actualPayoffChapter
-                      ? ` · 第 ${t.actualPayoffChapter} 章回收`
-                      : t.plannedPayoffChapter
-                        ? ` · 计划第 ${t.plannedPayoffChapter} 章回收`
+                    {th.status}
+                    {th.plantedChapter ? ` · #${th.plantedChapter}` : ""}
+                    {th.actualPayoffChapter
+                      ? ` → #${th.actualPayoffChapter}`
+                      : th.plannedPayoffChapter
+                        ? ` → plan #${th.plannedPayoffChapter}`
                         : ""}
                   </div>
                 </div>
@@ -1295,37 +1709,35 @@ export default function Home() {
 
             {/* 情境 */}
             <div>
-              <div className="world-title">情境记忆（{world.memories.length}）</div>
+              <div className="world-title">{t("world.memories", { n: world.memories.length })}</div>
               {world.memories.length === 0 && (
-                <div className="hint">（暂无：环境事实会在章末抽取时写入，3 章后过期）</div>
+                <div className="hint">{t("world.noMemories")}</div>
               )}
               {world.memories.map((m) => (
                 <div key={m.id} className="world-item">
                   <div className="world-head">
                     <span>{m.subject}</span>
                     <span className="muted" style={{ fontSize: 11 }}>
-                      {m.age === 0 ? "本章" : `${m.age} 章前`}
-                      {m.hits > 1 ? ` · 提到 ${m.hits} 次` : ""}
+                      {m.age === 0 ? "0 ch" : `-${m.age} ch`}
+                      {m.hits > 1 ? ` · ×${m.hits}` : ""}
                     </span>
-                    {m.candidate && <span className="badge warn">候选线索</span>}
+                    {m.candidate && <span className="badge warn">{t("world.candidate")}</span>}
                   </div>
-                  <div className="world-kv">
-                    <span>{m.text}</span>
-                  </div>
+                  <div className="world-text">{m.text}</div>
                   <div className="row" style={{ marginTop: 6 }}>
                     <button
                       className={"btn mini " + (m.candidate ? "primary" : "")}
                       type="button"
                       onClick={() => void act({ action: "promote-memory", id: m.id })}
                     >
-                      升格为线索
+                      {t("world.promote")}
                     </button>
                     <button
                       className="btn mini"
                       type="button"
                       onClick={() => void act({ action: "discard-memory", id: m.id })}
                     >
-                      丢弃
+                      {t("world.discard")}
                     </button>
                   </div>
                 </div>
@@ -1337,19 +1749,19 @@ export default function Home() {
         {world && world.staleChapters.length > 0 && (
           <div style={{ marginTop: 12, borderTop: "1px solid var(--border)", paddingTop: 10 }}>
             <span className="hint" style={{ color: "var(--warn)" }}>
-              受影响的章节（改设定后需你判断是否重写）：
+              {t("world.staleTitle")}
             </span>
             {world.staleChapters.map((c) => (
               <div key={c.id} className="world-kv" style={{ gridTemplateColumns: "1fr auto" }}>
                 <span>
-                  第 {c.idx} 章《{c.title}》 · {c.stale_reason}
+                  #{c.idx} 《{c.title}》 · {c.stale_reason}
                 </span>
                 <button
                   className="btn mini"
                   type="button"
                   onClick={() => void act({ action: "clear-stale", chapterId: c.id })}
                 >
-                  我知道了
+                  {t("world.ackStale")}
                 </button>
               </div>
             ))}
@@ -1358,7 +1770,7 @@ export default function Home() {
 
         {world && world.recentEdits.length > 0 && (
           <div style={{ marginTop: 12, borderTop: "1px solid var(--border)", paddingTop: 8 }}>
-            <span className="hint">最近人工修改：</span>
+            <span className="hint">{t("world.recentEdits")}</span>
             <span className="hint" style={{ color: "var(--text)" }}>
               {world.recentEdits
                 .map((e) => `${e.action}(${e.target_type}) ${e.created_at.slice(5, 16).replace("T", " ")}`)
@@ -1367,6 +1779,7 @@ export default function Home() {
           </div>
         )}
       </section>
+      )}
     </main>
   );
 }

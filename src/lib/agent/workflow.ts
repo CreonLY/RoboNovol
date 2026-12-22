@@ -3,15 +3,25 @@ import {
   getOrCreateDefaultProject,
   newId,
   nowIso,
+  withTransaction,
   type CharacterRow,
   type ChapterRow,
   type MemoryItemRow,
   type ProjectRow,
   type ThreadRow,
 } from "../db";
+import { loadVolumes } from "../story/bible";
 import {
-  activeConstraints,
+  getActiveProjectStructureCards,
+  getActiveProjectStyleProfile,
+} from "../cards/store";
+import { detectSlop } from "../slop/detector";
+import { surgicalPolishText } from "../slop/polisher";
+import { getSlopWhitelist, resolveActiveSlopPacks } from "../slop/store";
+import {
   loadManifest,
+  resolveEffectiveConstraints,
+  type ConstraintOverride,
   type ProjectManifest,
 } from "../project/manifest";
 import {
@@ -20,6 +30,7 @@ import {
   decideAction,
   deterministicVerdicts,
   reviseText,
+  type CharacterBoundary,
   type CritiqueContext,
   type Verdict,
 } from "./critic";
@@ -29,16 +40,16 @@ import { assembleDraftContext, assembleOutlineContext, type StoryState } from ".
 import {
   ChapterIntentSchema,
   buildChapterOutlineSchema,
-  normalizeTitle,
   type ChapterExtract,
   type ChapterIntent,
   type ChapterOutline,
 } from "./schemas";
 import { extractChapterState } from "./extract";
-import { applyChapterExtract } from "./state-apply";
+import { applyChapterExtract, applyOutlineThreads } from "./state-apply";
 import { buildExpandMessages, expandChapter } from "./expand";
 import { propagateManifestChange, recordChapterRefs, stampManifestVersion } from "../stale";
-import { finishRun, runStep, startRun } from "./loop";
+import { saveActiveChapterCursor } from "../workspace";
+import { claimRunLease, ConflictError, finishRun, runStep, startRun, touchRunLease } from "./loop";
 import type { Emit } from "./events";
 
 /**
@@ -66,8 +77,12 @@ export type GenerateChapterInput = {
   tokenBudget?: number;
   /** 本章约束意图由作者决定，不交给模型。见 schemas.ts 的 ChapterIntent。 */
   intent?: Partial<ChapterIntent>;
+  /** 章级显式约束覆盖（四级合并最高优先级，只能由作者显式指定） */
+  chapterOverrides?: ConstraintOverride[];
   /** 跳过章纲批准（默认 false：生成到章纲就停，等人批） */
   skipApproval?: boolean;
+  /** 验收通过且 De-Slop 超阈值时自动做一次局部手术润色（默认 true，零命中 0 成本跳过） */
+  autoPolish?: boolean;
 };
 
 export type GenerateChapterResult = {
@@ -82,6 +97,23 @@ function countWords(text: string): number {
   return text.replace(/\s/g, "").length;
 }
 
+function parseStringList(raw: string): string[] {
+  try {
+    const v: unknown = JSON.parse(raw);
+    return Array.isArray(v) ? v.map((x) => String(x)).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+function toCharacterBoundaries(characters: CharacterRow[]): CharacterBoundary[] {
+  return characters.map((c) => ({
+    name: c.name,
+    knows: parseStringList(c.knows),
+    doesntKnow: parseStringList(c.doesnt_know),
+  }));
+}
+
 function parseOutline(raw: string | undefined): ChapterOutline | undefined {
   if (!raw || raw === "{}") return undefined;
   try {
@@ -92,7 +124,11 @@ function parseOutline(raw: string | undefined): ChapterOutline | undefined {
   }
 }
 
-function loadStoryState(projectId: string, nextIdx: number): StoryState {
+function loadStoryState(
+  projectId: string,
+  nextIdx: number,
+  chapterOverrides?: ConstraintOverride[],
+): StoryState {
   const db = getDb();
   const project = getOrCreateDefaultProject();
 
@@ -109,6 +145,13 @@ function loadStoryState(projectId: string, nextIdx: number): StoryState {
     .all(projectId) as ThreadRow[];
 
   const manifest = loadManifest();
+  const structureCards = getActiveProjectStructureCards(projectId);
+  const resolved = resolveEffectiveConstraints({
+    manifest,
+    structureCards,
+    chapterOverrides,
+    characterNames: characters.map((c) => c.name),
+  });
 
   const memories = db
     .prepare(
@@ -126,15 +169,30 @@ function loadStoryState(projectId: string, nextIdx: number): StoryState {
     )
     .get(projectId, nextIdx) as { content: string } | undefined;
 
+  const recentSummaries = (
+    db
+      .prepare(
+        `SELECT idx, title, summary FROM chapters
+         WHERE project_id = ? AND idx < ? AND length(trim(summary)) > 0
+         ORDER BY idx DESC LIMIT 8`,
+      )
+      .all(projectId, nextIdx) as { idx: number; title: string; summary: string }[]
+  ).reverse();
+
+  // 只有阶段 2 显式确认过的卷纲才进入生产上下文，草稿不污染生成
+  const volumeOutline = project.volume_status === "confirmed" ? loadVolumes(project) : null;
+  const styleProfile = getActiveProjectStyleProfile(projectId);
+
   return {
     project,
     characters: characters.map((c) => ({ ...c })),
     openThreads: openThreads.map((t) => ({ ...t })),
-    constraints: activeConstraints(
-      manifest,
-      characters.map((c) => c.name),
-    ),
+    constraints: resolved.constraints,
     memories: memories.map((m) => ({ ...m })),
+    volumeOutline,
+    recentSummaries,
+    styleProfile,
+    chapterPatterns: resolved.chapterPatterns,
     previousTail: prev?.content ? prev.content.slice(-1600) : "",
     nextIdx,
   };
@@ -147,93 +205,74 @@ function nextChapterIdx(projectId: string): number {
   return (row?.m ?? 0) + 1;
 }
 
-function upsertChapter(args: {
+export function upsertChapter(args: {
   projectId: string;
   idx: number;
   patch: Partial<
     Pick<ChapterRow, "title" | "outline" | "content" | "summary" | "word_count" | "status">
   >;
-}): string {
-  const db = getDb();
-  const existing = db
-    .prepare("SELECT * FROM chapters WHERE project_id = ? AND idx = ?")
-    .get(args.projectId, args.idx) as ChapterRow | undefined;
+  /** 乐观锁版本号：提供时若库内 version 已变化则抛 ConflictError */
+  expectedVersion?: number;
+}): { id: string; version: number } {
+  return withTransaction(() => {
+    const db = getDb();
+    const existing = db
+      .prepare("SELECT * FROM chapters WHERE project_id = ? AND idx = ?")
+      .get(args.projectId, args.idx) as ChapterRow | undefined;
 
-  if (!existing) {
-    const id = newId("ch");
-    const ts = nowIso();
-    db.prepare(
-      `INSERT INTO chapters (id, project_id, idx, title, outline, content, summary, word_count, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      id,
-      args.projectId,
-      args.idx,
-      args.patch.title ?? "",
-      args.patch.outline ?? "{}",
-      args.patch.content ?? "",
-      args.patch.summary ?? "",
-      args.patch.word_count ?? 0,
-      args.patch.status ?? "draft",
-      ts,
-      ts,
-    );
-    return id;
-  }
+    if (!existing) {
+      if (args.expectedVersion !== undefined) {
+        throw new ConflictError(`第 ${args.idx} 章状态已变更（记录不存在），请刷新后重试`);
+      }
+      const id = newId("ch");
+      const ts = nowIso();
+      db.prepare(
+        `INSERT INTO chapters (id, project_id, idx, title, outline, content, summary, word_count, status, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      ).run(
+        id,
+        args.projectId,
+        args.idx,
+        args.patch.title ?? "",
+        args.patch.outline ?? "{}",
+        args.patch.content ?? "",
+        args.patch.summary ?? "",
+        args.patch.word_count ?? 0,
+        args.patch.status ?? "draft",
+        ts,
+        ts,
+      );
+      return { id, version: 1 };
+    }
 
-  db.prepare(
-    `UPDATE chapters
-     SET title = ?, outline = ?, content = ?, summary = ?, word_count = ?, status = ?, updated_at = ?
-     WHERE id = ?`,
-  ).run(
-    args.patch.title ?? existing.title,
-    args.patch.outline ?? existing.outline,
-    args.patch.content ?? existing.content,
-    args.patch.summary ?? existing.summary,
-    args.patch.word_count ?? existing.word_count,
-    args.patch.status ?? existing.status,
-    nowIso(),
-    existing.id,
-  );
-  return existing.id;
-}
+    const expected = args.expectedVersion ?? existing.version;
+    const res = db
+      .prepare(
+        `UPDATE chapters
+         SET title = ?, outline = ?, content = ?, summary = ?, word_count = ?, status = ?,
+             version = version + 1, updated_at = ?
+         WHERE id = ? AND version = ?`,
+      )
+      .run(
+        args.patch.title ?? existing.title,
+        args.patch.outline ?? existing.outline,
+        args.patch.content ?? existing.content,
+        args.patch.summary ?? existing.summary,
+        args.patch.word_count ?? existing.word_count,
+        args.patch.status ?? existing.status,
+        nowIso(),
+        existing.id,
+        expected,
+      );
 
-/**
- * 章纲 → 线索表。纯确定性写入。
- *
- * 模型只在章纲里声明"我要埋什么、收什么"，真正的记账由代码完成。
- * 模型永远没有权限直接改线索状态。
- */
-function applyThreads(projectId: string, idx: number, outline: ChapterOutline): void {
-  const db = getDb();
-  const ts = nowIso();
+    if (Number(res.changes) === 0) {
+      throw new ConflictError(
+        `第 ${args.idx} 章已被并发修改（期望版本 v${expected}，实际 v${existing.version}），请刷新后重试`,
+      );
+    }
 
-  for (const title of outline.threadsToPlant) {
-    const t = title.trim();
-    if (!t) continue;
-    db.prepare(
-      `INSERT INTO threads (id, project_id, type, title, detail, planted_chapter, planned_payoff_ch, actual_payoff_ch, status, updated_at)
-       VALUES (?, ?, 'foreshadow', ?, ?, ?, NULL, NULL, 'open', ?)`,
-    ).run(newId("th"), projectId, t, `第 ${idx} 章埋设`, idx, ts);
-  }
-
-  // 回收：用归一化后的标题匹配。旧数据里有带「」的标题，也有 active 状态的线，
-  // 所以按 id 更新而不是按裸标题做 SQL 匹配。
-  const open = db
-    .prepare(
-      `SELECT id, title FROM threads
-       WHERE project_id = ? AND status IN ('open', 'active', 'dormant')`,
-    )
-    .all(projectId) as { id: string; title: string }[];
-  const byNorm = new Map(open.map((t) => [normalizeTitle(t.title), t.id]));
-
-  for (const raw of outline.threadsToPayoff) {
-    const id = byNorm.get(normalizeTitle(raw));
-    if (!id) continue; // 匹配不到就静默跳过——宁可漏记，也不能写错状态
-    db.prepare(
-      `UPDATE threads SET status = 'paid', actual_payoff_ch = ?, updated_at = ? WHERE id = ?`,
-    ).run(idx, ts, id);
-  }
+    return { id: existing.id, version: expected + 1 };
+  });
 }
 
 function stepDone(runId: string, name: string): boolean {
@@ -294,6 +333,7 @@ type ResumePoint = {
   outline?: ChapterOutline;
   text: string;
   chapterId: string;
+  chapterVersion?: number;
 };
 
 type PipelineArgs = {
@@ -304,11 +344,14 @@ type PipelineArgs = {
   idx: number;
   brief: string;
   intent: ChapterIntent;
+  chapterOverrides?: ConstraintOverride[];
   budget: number;
   emit: Emit;
   signal?: AbortSignal;
   /** 章纲生成后是否停下来等人工批准（阶段 3 的 HITL 门禁） */
   requireApproval?: boolean;
+  /** 是否在 De-Slop 超阈值时自动执行局部手术润色（默认 true） */
+  autoPolish?: boolean;
   resume: ResumePoint;
 };
 
@@ -321,21 +364,70 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
     idx,
     brief,
     intent,
+    chapterOverrides,
     budget,
     emit,
     signal,
     requireApproval = false,
+    autoPolish = true,
     resume,
   } = args;
 
   // 世界规则升过版的话，先把受影响的旧章标出来（幂等，随时可跑）
   propagateManifestChange(project.id, manifest.version);
-  const state = loadStoryState(project.id, idx);
+  const state = loadStoryState(project.id, idx, chapterOverrides);
+
+  // De-Slop 规则包与近 5 章正文（全部读本地 SQLite，绝不发起外网请求）
+  const draftModel = resolveRoleConfig(cfg, "draft").model;
+  const activeSlop = resolveActiveSlopPacks(draftModel);
+  const slopPacks = activeSlop.packs.map((p) => p.pack);
+  const slopWhitelist = getSlopWhitelist(project.id);
+  const recentChapterTexts = (
+    getDb()
+      .prepare(
+        `SELECT content FROM chapters
+         WHERE project_id = ? AND idx < ? AND length(content) > 100
+         ORDER BY idx DESC LIMIT 5`,
+      )
+      .all(project.id, idx) as { content: string }[]
+  )
+    .map((r) => r.content)
+    .reverse();
+
+  const runSlopScan = (body: string) =>
+    detectSlop({
+      text: body,
+      packs: slopPacks,
+      extraBanned: state.styleProfile?.effectiveBanned,
+      whitelist: slopWhitelist,
+      recentChapterTexts,
+      protectedTerms: [
+        ...state.characters.map((c) => c.name),
+        ...state.openThreads.map((t) => t.title),
+      ],
+    });
 
   let chapterId = resume.chapterId;
+  let chapterVersion = resume.chapterVersion;
   let outline = resume.outline;
   let text = resume.text;
   let usageTotal: Usage = { promptTokens: 0, completionTokens: 0 };
+
+  const saveChapter = (
+    patch: Partial<
+      Pick<ChapterRow, "title" | "outline" | "content" | "summary" | "word_count" | "status">
+    >,
+  ) => {
+    const saved = upsertChapter({
+      projectId: project.id,
+      idx,
+      patch,
+      expectedVersion: chapterVersion,
+    });
+    chapterId = saved.id;
+    chapterVersion = saved.version;
+    return saved;
+  };
 
   try {
     // ── Step 1：章纲（结构化输出 + 契约校验） ────────────────────────────
@@ -360,6 +452,7 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
             schema: buildChapterOutlineSchema({
               intent,
               manifest,
+              effectiveConstraints: state.constraints,
               characterNames: state.characters.map((c) => c.name),
               threadTitles: state.openThreads.map((t) => t.title),
             }),
@@ -376,14 +469,10 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
       });
 
       outline = produced;
-      chapterId = upsertChapter({
-        projectId: project.id,
-        idx,
-        patch: {
-          title: produced.title,
-          outline: JSON.stringify(produced),
-          status: "outlined",
-        },
+      saveChapter({
+        title: produced.title,
+        outline: JSON.stringify(produced),
+        status: "outlined",
       });
       // 线索的落库刻意推迟到"章节被接受"之后（见 Step 6 前）。
       // 否则被 block 的章节会在线索表里留下幽灵伏笔。
@@ -396,6 +485,7 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
         .run(chapterId);
       recordChapterRefs(project.id, chapterId, produced);
       stampManifestVersion(chapterId, manifest.version);
+      saveActiveChapterCursor(project.id, chapterId);
 
       emit({ type: "outline", data: produced, chapterId });
 
@@ -412,8 +502,19 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
         return { runId, chapterId, chapterIdx: idx, words: 0 };
       }
 
-      // 跳过批准时，新角色立刻建档（批准路径则在 continueAfterApproval 里建）
-      ensureCharacters(project.id, produced.newCharacters, idx);
+      // 跳过批准时，新角色立刻建档，并刷新内存中的角色列表供下游 draft/verify 使用
+      if (ensureCharacters(project.id, produced.newCharacters, idx) > 0) {
+        const refreshed = getDb()
+          .prepare("SELECT * FROM characters WHERE project_id = ? ORDER BY role, name")
+          .all(project.id) as CharacterRow[];
+        state.characters = refreshed.map((c) => ({ ...c }));
+        state.constraints = resolveEffectiveConstraints({
+          manifest,
+          structureCards: getActiveProjectStructureCards(project.id),
+          chapterOverrides,
+          characterNames: state.characters.map((c) => c.name),
+        }).constraints;
+      }
     }
     const ol = outline;
 
@@ -424,16 +525,13 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
       let lastFlushAt = Date.now();
 
       const flush = (status: "streaming" | "drafted") => {
-        upsertChapter({
-          projectId: project.id,
-          idx,
-          patch: {
-            title: ol.title,
-            content: text,
-            word_count: countWords(text),
-            status,
-          },
+        saveChapter({
+          title: ol.title,
+          content: text,
+          word_count: countWords(text),
+          status,
         });
+        touchRunLease(runId);
       };
 
       await runStep<void>({
@@ -517,11 +615,7 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
 
       text = expanded;
       const after = countWords(text);
-      upsertChapter({
-        projectId: project.id,
-        idx,
-        patch: { content: text, word_count: after, status: "drafted" },
-      });
+      saveChapter({ content: text, word_count: after, status: "drafted" });
       emit({ type: "expanded", text, words: after, met: after >= minWords });
     }
 
@@ -539,6 +633,10 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
             characterNames: state.characters.map((c) => c.name),
             threadTitles: state.openThreads.map((t) => t.title),
             outline: ol,
+            characterBoundaries: toCharacterBoundaries(state.characters),
+            styleDna: state.styleProfile?.effectiveDna,
+            styleBanned: state.styleProfile?.effectiveBanned,
+            slopReport: runSlopScan(text),
           };
 
           const codeVerdicts = deterministicVerdicts(ctx, state.constraints);
@@ -612,6 +710,10 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
               characterNames: state.characters.map((c) => c.name),
               threadTitles: state.openThreads.map((t) => t.title),
               outline: ol,
+              characterBoundaries: toCharacterBoundaries(state.characters),
+              styleDna: state.styleProfile?.effectiveDna,
+              styleBanned: state.styleProfile?.effectiveBanned,
+              slopReport: runSlopScan(text),
             };
             const codeVerdicts = deterministicVerdicts(ctx, state.constraints);
             const llmVerdicts = await critiqueWithLLM({
@@ -656,20 +758,59 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
       });
     }
 
-    const words = countWords(text);
-    upsertChapter({
-      projectId: project.id,
-      idx,
-      patch: { content: text, word_count: words, status: "drafted" },
-    });
+    // ── Step 5b：局部手术去 AI 味润色（仅在超阈值且开启 autoPolish 时触发）──
+    if (finalDecision !== "block" && autoPolish && !stepDone(runId, "polish")) {
+      const preSlop = runSlopScan(text);
+      if (preSlop.score >= 3 && preSlop.dirtyParagraphs.length > 0) {
+        const polished = await runStep({
+          runId,
+          seq: 5,
+          name: "polish",
+          emit,
+          fn: async (stepId) =>
+            surgicalPolishText({
+              cfg,
+              text,
+              report: preSlop,
+              characterNames: state.characters.map((c) => c.name),
+              packs: slopPacks,
+              extraBanned: state.styleProfile?.effectiveBanned,
+              whitelist: slopWhitelist,
+              recentChapterTexts,
+              protectedTerms: [
+                ...state.characters.map((c) => c.name),
+                ...state.openThreads.map((t) => t.title),
+              ],
+              runId,
+              stepId,
+              signal,
+            }),
+        });
+        if (polished.replaced > 0) {
+          text = polished.text;
+        }
+        emit({
+          type: "polished",
+          text,
+          replaced: polished.replaced,
+          rolledBack: polished.rolledBack.length,
+          beforeScore: polished.beforeScore,
+          afterScore: polished.afterScore,
+          model: polished.model,
+        });
+      }
+    }
 
-    // ── Step 6：章末事实抽取 + 写回 ────────────────────────────────────
+    const words = countWords(text);
+    saveChapter({ content: text, word_count: words, status: "drafted" });
+    if (chapterId) saveActiveChapterCursor(project.id, chapterId);
+
+    // ── Step 6：章末事实抽取 + 原子写回 ────────────────────────────────
     // 被 block 的章节不进状态：内容没被认可，就不该污染世界状态。
+    // 先完成 extract 模型调用，成功后再在单个事务内原子落盘（线索 + 人物/情境 + 摘要），
+    // 防止 extract 中途失败续跑时出现半写入或重复埋伏笔。
     let extractSummary = "";
     if (finalDecision !== "block" && !stepDone(runId, "extract")) {
-      // 线索同理：章纲声明的新埋伏笔/回收，只有章节被接受才落库。
-      applyThreads(project.id, idx, ol);
-
       const extract = await runStep<ChapterExtract>({
         runId,
         seq: 6,
@@ -687,16 +828,20 @@ async function runPipeline(args: PipelineArgs): Promise<GenerateChapterResult> {
           }),
       });
 
-      const applied = applyChapterExtract({
-        projectId: project.id,
-        idx,
-        extract,
-        text,
-        memoryTtl: manifest.defaults.memoryTtl,
+      const applied = withTransaction(() => {
+        applyOutlineThreads(project.id, idx, ol);
+        const res = applyChapterExtract({
+          projectId: project.id,
+          idx,
+          extract,
+          text,
+          memoryTtl: manifest.defaults.memoryTtl,
+        });
+        saveChapter({ summary: extract.summary });
+        return res;
       });
       extractSummary = extract.summary;
 
-      upsertChapter({ projectId: project.id, idx, patch: { summary: extract.summary } });
       emit({ type: "state", ...applied });
     }
 
@@ -745,11 +890,21 @@ export async function generateChapter(
   const intent = ChapterIntentSchema.parse(input.intent ?? {});
   const manifest = loadManifest();
 
-  const runId = startRun(project.id, "generate-chapter", {
-    idx,
-    brief: input.brief ?? "",
-    intent,
-  });
+  const existingChapter = getDb()
+    .prepare("SELECT id, version FROM chapters WHERE project_id = ? AND idx = ?")
+    .get(project.id, idx) as { id: string; version: number } | undefined;
+
+  const runId = startRun(
+    project.id,
+    "generate-chapter",
+    {
+      idx,
+      brief: input.brief ?? "",
+      intent,
+      autoPolish: input.autoPolish ?? true,
+    },
+    { chapterIdx: idx },
+  );
   emit({ type: "run", runId, chapterIdx: idx });
 
   return runPipeline({
@@ -760,11 +915,18 @@ export async function generateChapter(
     idx,
     brief: input.brief ?? "",
     intent,
+    chapterOverrides: input.chapterOverrides,
     budget,
     emit,
     signal: opts.signal,
     requireApproval: !input.skipApproval,
-    resume: { startAt: 1, text: "", chapterId: "" },
+    autoPolish: input.autoPolish ?? true,
+    resume: {
+      startAt: 1,
+      text: "",
+      chapterId: existingChapter?.id ?? "",
+      chapterVersion: existingChapter?.version,
+    },
   });
 }
 
@@ -822,9 +984,16 @@ export function checkOutlineEdit(raw: unknown): ChapterOutline {
       .all(project.id) as { title: string }[]
   ).map((t) => t.title);
 
+  const resolved = resolveEffectiveConstraints({
+    manifest,
+    structureCards: getActiveProjectStructureCards(project.id),
+    characterNames,
+  });
+
   const schema = buildChapterOutlineSchema({
     intent: { mode: "auto", constraintIds: [] },
     manifest,
+    effectiveConstraints: resolved.constraints,
     characterNames,
     threadTitles,
   });
@@ -874,7 +1043,7 @@ export async function continueAfterApproval(args: {
   });
   if (!hit) throw new Error("没有等待批准的生成任务（可能已批准或已取消）");
 
-  let runInput: { idx?: number; brief?: string; intent?: unknown } = {};
+  let runInput: { idx?: number; brief?: string; intent?: unknown; autoPolish?: boolean } = {};
   try {
     runInput = JSON.parse(hit.input);
   } catch {
@@ -888,30 +1057,39 @@ export async function continueAfterApproval(args: {
 
   if (!outline) throw new Error("章纲为空，无法继续");
 
-  // 章纲里声明的新角色，到批准这一刻才建档（作者可能已经把它删掉了）
-  ensureCharacters(project.id, outline.newCharacters, chapter.idx);
+  // 单个事务内完成：抢占租约 + 新角色建档 + 乐观锁落库 + 契约冻版 + 依赖刷新。
+  // 任一步失败（例如章节被并发修改）整体回滚，不会把 run 卡在 running 状态。
+  const saved = withTransaction(() => {
+    claimRunLease({
+      runId: hit.id,
+      projectId: project.id,
+      chapterIdx: chapter.idx,
+      expectedStatuses: ["awaiting-approval"],
+    });
 
-  upsertChapter({
-    projectId: project.id,
-    idx: chapter.idx,
-    patch: {
-      title: outline.title,
-      outline: JSON.stringify(outline),
-      status: "approved",
-    },
+    // 章纲里声明的新角色，到批准这一刻才建档（作者可能已经把它删掉了）
+    ensureCharacters(project.id, outline.newCharacters, chapter.idx);
+
+    const updated = upsertChapter({
+      projectId: project.id,
+      idx: chapter.idx,
+      patch: {
+        title: outline.title,
+        outline: JSON.stringify(outline),
+        status: "approved",
+      },
+      expectedVersion: chapter.version,
+    });
+
+    // 批准 = 冻结一次契约。版本 +1，依赖重新登记（作者可能改了出场角色/义务）
+    db.prepare("UPDATE chapters SET contract_version = contract_version + 1 WHERE id = ?").run(
+      chapter.id,
+    );
+    recordChapterRefs(project.id, chapter.id, outline);
+    stampManifestVersion(chapter.id, manifest.version);
+    return updated;
   });
 
-  // 批准 = 冻结一次契约。版本 +1，依赖重新登记（作者可能改了出场角色/义务）
-  db.prepare("UPDATE chapters SET contract_version = contract_version + 1 WHERE id = ?").run(
-    chapter.id,
-  );
-  recordChapterRefs(project.id, chapter.id, outline);
-  stampManifestVersion(chapter.id, manifest.version);
-
-  db.prepare("UPDATE runs SET status = 'running', updated_at = ? WHERE id = ?").run(
-    nowIso(),
-    hit.id,
-  );
   args.emit({ type: "resumed", runId: hit.id, fromStep: "draft", chapterIdx: chapter.idx });
 
   return runPipeline({
@@ -926,7 +1104,14 @@ export async function continueAfterApproval(args: {
     emit: args.emit,
     signal: args.signal,
     requireApproval: false,
-    resume: { startAt: 2, outline, text: "", chapterId: chapter.id },
+    autoPolish: runInput.autoPolish ?? true,
+    resume: {
+      startAt: 2,
+      outline,
+      text: "",
+      chapterId: chapter.id,
+      chapterVersion: saved.version,
+    },
   });
 }
 
@@ -995,10 +1180,12 @@ export async function resumeRun(
   const text = startAt >= 3 ? (chapter?.content ?? "") : "";
   const chapterId = chapter?.id ?? "";
 
-  db.prepare("UPDATE runs SET status = 'running', error = NULL, updated_at = ? WHERE id = ?").run(
-    nowIso(),
+  // 原子抢占续跑租约：若该 run 或同章其他 run 正在运行中则直接抛 ConflictError
+  claimRunLease({
     runId,
-  );
+    projectId: project.id,
+    chapterIdx: idx,
+  });
 
   // 语义要准：startAt=4 且 revise 已完成 → 其实无事可做，只是结算与重算决策，不是"从 revise 开始"
   const fromStep =
@@ -1025,6 +1212,12 @@ export async function resumeRun(
     budget: 12_000,
     emit,
     signal: opts.signal,
-    resume: { startAt, outline, text, chapterId },
+    resume: {
+      startAt,
+      outline,
+      text,
+      chapterId,
+      chapterVersion: chapter?.version,
+    },
   });
 }

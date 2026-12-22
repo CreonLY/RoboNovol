@@ -134,19 +134,35 @@ function combinedSignal(timeoutMs: number, external?: AbortSignal): AbortSignal 
   return external ? AbortSignal.any([external, timeout]) : timeout;
 }
 
+function attachAttempts(err: unknown, attempts: number): unknown {
+  if (err && typeof err === "object") {
+    (err as { attempts?: number }).attempts = attempts;
+  }
+  return err;
+}
+
+function getAttempts(err: unknown, fallback = 1): number {
+  if (err && typeof err === "object" && typeof (err as { attempts?: unknown }).attempts === "number") {
+    return (err as { attempts: number }).attempts;
+  }
+  return fallback;
+}
+
 async function postWithRetry(
   cfg: ModelConfig,
   body: Record<string, unknown>,
   timeoutMs: number,
   signal?: AbortSignal,
-): Promise<Response> {
+): Promise<{ res: Response; attempts: number }> {
   const url = `${cfg.baseUrl.replace(/\/+$/, "")}/chat/completions`;
   const maxAttempts = 3;
   let lastErr: unknown;
+  let attempts = 0;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     // 已经取消就别再发起新请求
     if (signal?.aborted) throw new CancelledError();
+    attempts = attempt;
 
     try {
       const res = await fetch(url, {
@@ -163,18 +179,18 @@ async function postWithRetry(
         const text = await res.text();
         throw new LLMHttpError(res.status, text);
       }
-      return res;
+      return { res, attempts };
     } catch (err) {
       lastErr = err;
-      // 主动取消：不重试、不当成故障
-      if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+      // 仅在外部主动取消时抛 CancelledError；超时（TimeoutError）仍属于可重试故障
+      if (signal?.aborted) {
         throw new CancelledError();
       }
       if (attempt === maxAttempts || !isRetryable(err)) break;
       await sleep(backoffMs(attempt));
     }
   }
-  throw lastErr;
+  throw attachAttempts(lastErr, attempts || 1);
 }
 
 function latencySince(start: number): number {
@@ -204,9 +220,15 @@ export async function callChat(
 
   const started = performance.now();
   let res: Response;
+  let totalAttempts = 0;
   try {
-    res = await postWithRetry(cfg, body, opts.timeoutMs ?? 120_000, opts.signal);
+    const out = await postWithRetry(cfg, body, opts.timeoutMs ?? 120_000, opts.signal);
+    res = out.res;
+    totalAttempts += out.attempts;
   } catch (err) {
+    if (err instanceof CancelledError) throw err;
+    totalAttempts += getAttempts(err, 1);
+
     // 端点不支持 response_format 时自动降级（中转站常见）
     const notSupported =
       err instanceof LLMHttpError &&
@@ -214,7 +236,25 @@ export async function callChat(
       /response_format|json_object/i.test(err.body);
     if (notSupported && body.response_format) {
       delete body.response_format;
-      res = await postWithRetry(cfg, body, opts.timeoutMs ?? 120_000, opts.signal);
+      try {
+        const fallback = await postWithRetry(cfg, body, opts.timeoutMs ?? 120_000, opts.signal);
+        res = fallback.res;
+        totalAttempts += fallback.attempts;
+      } catch (fallbackErr) {
+        if (fallbackErr instanceof CancelledError) throw fallbackErr;
+        totalAttempts += getAttempts(fallbackErr, 1);
+        recordCall({
+          runId: opts.runId,
+          stepId: opts.stepId,
+          cfg,
+          usage: { promptTokens: countMessagesTokens(messages), completionTokens: 0 },
+          latencyMs: latencySince(started),
+          attempts: totalAttempts,
+          status: "error",
+          error: fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),
+        });
+        throw fallbackErr;
+      }
     } else {
       recordCall({
         runId: opts.runId,
@@ -222,7 +262,7 @@ export async function callChat(
         cfg,
         usage: { promptTokens: countMessagesTokens(messages), completionTokens: 0 },
         latencyMs: latencySince(started),
-        attempts: 3,
+        attempts: totalAttempts,
         status: "error",
         error: err instanceof Error ? err.message : String(err),
       });
@@ -247,11 +287,11 @@ export async function callChat(
     cfg,
     usage,
     latencyMs: latencySince(started),
-    attempts: 1,
+    attempts: totalAttempts,
     status: "ok",
   });
 
-  return { text, usage, attempts: 1 };
+  return { text, usage, attempts: totalAttempts };
 }
 
 export type StreamEvent =
@@ -282,14 +322,38 @@ export async function* streamChat(
 
   const started = performance.now();
   let res: Response;
+  let totalAttempts = 0;
   try {
-    res = await postWithRetry(cfg, body, opts.timeoutMs ?? 300_000, opts.signal);
+    const out = await postWithRetry(cfg, body, opts.timeoutMs ?? 300_000, opts.signal);
+    res = out.res;
+    totalAttempts += out.attempts;
   } catch (err) {
+    if (err instanceof CancelledError) throw err;
+    totalAttempts += getAttempts(err, 1);
+
     const notSupported =
       err instanceof LLMHttpError && err.status === 400 && /stream_options/i.test(err.body);
     if (notSupported) {
       delete body.stream_options;
-      res = await postWithRetry(cfg, body, opts.timeoutMs ?? 300_000, opts.signal);
+      try {
+        const fallback = await postWithRetry(cfg, body, opts.timeoutMs ?? 300_000, opts.signal);
+        res = fallback.res;
+        totalAttempts += fallback.attempts;
+      } catch (fallbackErr) {
+        if (fallbackErr instanceof CancelledError) throw fallbackErr;
+        totalAttempts += getAttempts(fallbackErr, 1);
+        recordCall({
+          runId: opts.runId,
+          stepId: opts.stepId,
+          cfg,
+          usage: { promptTokens: countMessagesTokens(messages), completionTokens: 0 },
+          latencyMs: latencySince(started),
+          attempts: totalAttempts,
+          status: "error",
+          error: fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),
+        });
+        throw fallbackErr;
+      }
     } else {
       recordCall({
         runId: opts.runId,
@@ -297,7 +361,7 @@ export async function* streamChat(
         cfg,
         usage: { promptTokens: countMessagesTokens(messages), completionTokens: 0 },
         latencyMs: latencySince(started),
-        attempts: 3,
+        attempts: totalAttempts,
         status: "error",
         error: err instanceof Error ? err.message : String(err),
       });
@@ -364,7 +428,7 @@ export async function* streamChat(
     cfg,
     usage: finalUsage,
     latencyMs: latencySince(started),
-    attempts: 1,
+    attempts: totalAttempts,
     status: "ok",
   });
 

@@ -61,8 +61,9 @@ function renderRoster(state: StoryState): string {
 
 function renderThreadList(state: StoryState): string {
   if (state.openThreads.length === 0) return "（暂无进行中的线索）";
+  // 不加「」包裹标题，避免渲染格式诱导模型连引号一起抄回来
   return state.openThreads
-    .map((t) => `- 「${t.title}」（${t.status}）${t.detail ? `：${t.detail}` : ""}`)
+    .map((t) => `- ${t.title}（${t.status}）${t.detail ? `：${t.detail}` : ""}`)
     .join("\n");
 }
 

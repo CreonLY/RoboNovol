@@ -20,6 +20,8 @@ const BodySchema = z
       .optional(),
     /** 跳过章纲批准，直接生成正文（调试用） */
     skipApproval: z.boolean().optional(),
+    /** De-Slop 超阈值时自动局部手术润色（默认 true） */
+    autoPolish: z.boolean().optional(),
   })
   .strict();
 

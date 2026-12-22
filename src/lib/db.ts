@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS chapters (
   stale       INTEGER NOT NULL DEFAULT 0,
   stale_reason TEXT NOT NULL DEFAULT '',
   manifest_version INTEGER NOT NULL DEFAULT 0,
+  version     INTEGER NOT NULL DEFAULT 1,
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL
 );
@@ -137,6 +138,7 @@ CREATE TABLE IF NOT EXISTS runs (
   input       TEXT NOT NULL DEFAULT '{}',
   output      TEXT NOT NULL DEFAULT '{}',
   error       TEXT,
+  lease_until TEXT,
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL
 );
@@ -172,6 +174,72 @@ CREATE TABLE IF NOT EXISTS llm_calls (
   created_at        TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_llm_calls_run ON llm_calls(run_id);
+
+-- 风格卡 / 结构卡：双写（cards/ 文件 + SQLite 索引）。
+-- serial_number 是实例 UUID，version 由作者手动指定，(kind, card_id, version) 唯一。
+CREATE TABLE IF NOT EXISTS cards (
+  serial_number TEXT PRIMARY KEY,
+  kind          TEXT NOT NULL,          -- style | structure
+  card_id       TEXT NOT NULL,
+  version       TEXT NOT NULL,
+  name          TEXT NOT NULL,
+  author        TEXT NOT NULL DEFAULT 'local',
+  origin        TEXT NOT NULL DEFAULT 'imported',
+  file_path     TEXT NOT NULL,
+  payload       TEXT NOT NULL,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cards_kind_id_ver
+  ON cards(kind, card_id, version);
+CREATE INDEX IF NOT EXISTS idx_cards_kind ON cards(kind, updated_at);
+
+-- 项目挂卡绑定：项目按 serial_number 锁版本引用卡片，升级需显式切换。
+CREATE TABLE IF NOT EXISTS project_cards (
+  id            TEXT PRIMARY KEY,
+  project_id    TEXT NOT NULL,
+  card_serial   TEXT NOT NULL,
+  kind          TEXT NOT NULL,          -- style | structure
+  slot          TEXT NOT NULL DEFAULT 'primary', -- primary | secondary
+  weight        REAL NOT NULL DEFAULT 1.0,
+  enabled       INTEGER NOT NULL DEFAULT 1,
+  updated_at    TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_project_cards_slot
+  ON project_cards(project_id, kind, slot);
+CREATE INDEX IF NOT EXISTS idx_project_cards_project
+  ON project_cards(project_id, kind, enabled);
+
+-- De-Slop（去 AI 味）外部/内置规则源订阅表（类比 WAF 规则源）
+CREATE TABLE IF NOT EXISTS slop_feeds (
+  id              TEXT PRIMARY KEY,
+  name            TEXT NOT NULL,
+  url             TEXT NOT NULL DEFAULT '',
+  format          TEXT NOT NULL DEFAULT 'json-pack', -- json-pack | markdown-list
+  model_family    TEXT NOT NULL DEFAULT 'generic',
+  domain          TEXT NOT NULL DEFAULT 'fiction',
+  is_builtin      INTEGER NOT NULL DEFAULT 0,
+  enabled         INTEGER NOT NULL DEFAULT 1,
+  etag            TEXT NOT NULL DEFAULT '',
+  last_fetched_at TEXT,
+  last_status     TEXT NOT NULL DEFAULT 'idle',      -- idle | ok | not-modified | error
+  last_error      TEXT,
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+);
+
+-- De-Slop 规则包时间戳版本快照表：远端失效时永远优雅回退到最新有效历史版本
+CREATE TABLE IF NOT EXISTS slop_rule_versions (
+  id           TEXT PRIMARY KEY,
+  feed_id      TEXT NOT NULL,
+  version_ts   TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  payload      TEXT NOT NULL,
+  is_active    INTEGER NOT NULL DEFAULT 1,
+  created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_slop_versions_feed
+  ON slop_rule_versions(feed_id, version_ts DESC);
 `;
 
 declare global {
@@ -199,6 +267,8 @@ export function getDb(): DatabaseSync {
   ensureColumn(db, "chapters", "stale", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "chapters", "stale_reason", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "chapters", "manifest_version", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "chapters", "version", "INTEGER NOT NULL DEFAULT 1");
+  ensureColumn(db, "runs", "lease_until", "TEXT");
   // 阶段 1/2：Story Bible 与卷纲
   ensureColumn(db, "projects", "theme", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "projects", "reading_experience", "TEXT NOT NULL DEFAULT ''");
@@ -208,6 +278,7 @@ export function getDb(): DatabaseSync {
   ensureColumn(db, "projects", "bible_draft", "TEXT NOT NULL DEFAULT '{}'");
   ensureColumn(db, "projects", "volume_outline", "TEXT NOT NULL DEFAULT '{}'");
   ensureColumn(db, "projects", "volume_status", "TEXT NOT NULL DEFAULT 'empty'");
+  ensureColumn(db, "projects", "manifest_path", "TEXT NOT NULL DEFAULT ''");
 
   globalThis.__novelHelperDb = db;
   return db;
@@ -221,6 +292,49 @@ function ensureColumn(db: DatabaseSync, table: string, column: string, ddl: stri
 
 export function nowIso(): string {
   return new Date().toISOString();
+}
+
+let txDepth = 0;
+
+/**
+ * 同步事务包裹（支持嵌套 savepoint）。
+ *
+ * SQLite 是单写进程，但没有事务时多表写回（线索 + 人物 + 情境记忆）可能中途失败，
+ * 留下"半写入"脏状态。用 IMMEDIATE 锁提前拿写锁，避免并发写时中途升级锁死锁。
+ */
+export function withTransaction<T>(fn: () => T): T {
+  const db = getDb();
+  const depth = txDepth;
+  const sp = `sp_${depth}`;
+  if (depth === 0) {
+    db.exec("BEGIN IMMEDIATE");
+  } else {
+    db.exec(`SAVEPOINT ${sp}`);
+  }
+  txDepth += 1;
+  try {
+    const result = fn();
+    txDepth -= 1;
+    if (depth === 0) {
+      db.exec("COMMIT");
+    } else {
+      db.exec(`RELEASE SAVEPOINT ${sp}`);
+    }
+    return result;
+  } catch (err) {
+    txDepth -= 1;
+    try {
+      if (depth === 0) {
+        db.exec("ROLLBACK");
+      } else {
+        db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+        db.exec(`RELEASE SAVEPOINT ${sp}`);
+      }
+    } catch {
+      // 回滚失败时不掩盖原错误
+    }
+    throw err;
+  }
 }
 
 /**
@@ -272,6 +386,7 @@ export type ProjectRow = {
   bible_draft: string;
   volume_outline: string;
   volume_status: string;
+  manifest_path: string;
   created_at: string;
   updated_at: string;
 };
@@ -343,12 +458,75 @@ export type ChapterRow = {
   stale: number;
   stale_reason: string;
   manifest_version: number;
+  version: number;
   created_at: string;
   updated_at: string;
 };
 
+export type CardRow = {
+  serial_number: string;
+  kind: "style" | "structure";
+  card_id: string;
+  version: string;
+  name: string;
+  author: string;
+  origin: string;
+  file_path: string;
+  payload: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ProjectCardRow = {
+  id: string;
+  project_id: string;
+  card_serial: string;
+  kind: "style" | "structure";
+  slot: "primary" | "secondary";
+  weight: number;
+  enabled: number;
+  updated_at: string;
+};
+
+export type SlopFeedRow = {
+  id: string;
+  name: string;
+  url: string;
+  format: "json-pack" | "markdown-list";
+  model_family: string;
+  domain: "fiction" | "general";
+  is_builtin: number;
+  enabled: number;
+  etag: string;
+  last_fetched_at: string | null;
+  last_status: string;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type SlopRuleVersionRow = {
+  id: string;
+  feed_id: string;
+  version_ts: string;
+  content_hash: string;
+  payload: string;
+  is_active: number;
+  created_at: string;
+};
+
+const ACTIVE_PROJECT_KEY = "workbench.activeProjectId";
+
 export function getOrCreateDefaultProject(): ProjectRow {
   const db = getDb();
+  const activeId = getSetting(ACTIVE_PROJECT_KEY);
+  if (activeId) {
+    const active = db
+      .prepare("SELECT * FROM projects WHERE id = ?")
+      .get(activeId) as ProjectRow | undefined;
+    if (active) return active;
+  }
+
   const found = db
     .prepare("SELECT * FROM projects ORDER BY created_at ASC LIMIT 1")
     .get() as ProjectRow | undefined;
@@ -357,11 +535,53 @@ export function getOrCreateDefaultProject(): ProjectRow {
   const id = "p_default";
   const ts = nowIso();
   db.prepare(
-    `INSERT INTO projects (id, title, premise, style_sample, genre, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO projects (id, title, premise, style_sample, genre, manifest_path, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, '', ?, ?)`,
   ).run(id, "未命名作品", "", "", "", ts, ts);
 
   return db.prepare("SELECT * FROM projects WHERE id = ?").get(id) as ProjectRow;
+}
+
+export function setActiveProject(projectId: string): ProjectRow {
+  const db = getDb();
+  const found = db
+    .prepare("SELECT * FROM projects WHERE id = ?")
+    .get(projectId) as ProjectRow | undefined;
+  if (!found) throw new Error(`项目不存在：${projectId}`);
+  setSetting(ACTIVE_PROJECT_KEY, found.id);
+  return found;
+}
+
+export function createProject(args: {
+  title: string;
+  genre?: string;
+  premise?: string;
+  manifestPath?: string;
+}): ProjectRow {
+  const db = getDb();
+  const id = newId("p");
+  const ts = nowIso();
+  db.prepare(
+    `INSERT INTO projects
+      (id, title, premise, style_sample, genre, manifest_path, created_at, updated_at)
+     VALUES (?, ?, ?, '', ?, ?, ?, ?)`,
+  ).run(
+    id,
+    args.title.trim() || "未命名作品",
+    args.premise?.trim() ?? "",
+    args.genre?.trim() ?? "",
+    args.manifestPath?.trim() ?? "",
+    ts,
+    ts,
+  );
+  setSetting(ACTIVE_PROJECT_KEY, id);
+  return db.prepare("SELECT * FROM projects WHERE id = ?").get(id) as ProjectRow;
+}
+
+export function listProjects(): ProjectRow[] {
+  return getDb()
+    .prepare("SELECT * FROM projects ORDER BY created_at ASC")
+    .all() as ProjectRow[];
 }
 
 export function updateProject(

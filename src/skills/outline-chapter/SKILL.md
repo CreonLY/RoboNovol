@@ -48,15 +48,16 @@
   "threadsToPlant": ["新埋的伏笔，可为空数组"],
   "threadsToPayoff": ["回收的线索标题，必须与已有线索逐字一致"],
   "emotion": "情绪曲线，如：压抑 → 试探 → 爆发",
+  "sceneTypes": ["TENSION", "DIALOGUE"],
   "hook": "章末钩子，一句话",
   "targetWords": 2600,
   "obligations": [
     {
-      "constraintId": "vow-1",
+      "constraintId": "overclock-limit",
       "mode": "breach",
-      "plan": "沈砚问出「你是谁」，回响顺着话头爬进识海",
-      "evidence": "读者能看到：一句问话 + 识海里多出一个不属于他的死",
-      "escalation": "守规代价本会消退，这次不会——不可逆"
+      "plan": "陆燃将反应堆推到 135% 强行发射主炮，磁约束失稳导致双联轨道炮当场从 T2 烧损降级为 T1",
+      "evidence": "读者能看到：过载仪表破红线 + 主炮炮管熔蚀、系统报错降级至 T1",
+      "escalation": "常规满载仅需补给冷却，本次直接造成主炮永久降级 1 级（不可逆，需进坞大修）"
     }
   ],
   "assumptions": ["信息不足时的最小假设"]
@@ -73,6 +74,7 @@
 | `threadsToPlant` | **每条 ≤ 20 字，一章最多 3 条**。标题是钩子（"半枚铜钥匙"），不是摘要 |
 | `threadsToPayoff` | 逐字匹配已有线索标题；**找不到匹配就留空数组，不要编造标题** |
 | `targetWords` | 落在 `constraints.json` 的 `defaults.targetWords` 区间内 |
+| `sceneTypes` | 可选，1~3 个主场景标签：`BATTLE` / `DIALOGUE` / `DESCRIPTION` / `TRANSITION` / `EMOTION` / `TENSION` / `COMEDY` |
 | `obligations[].constraintId` | 必须是约束表里已有的 id，**不得发明** |
 | `obligations[].plan` | ≥ 8 字，画面级，不许写"他付出了代价" |
 | `obligations[].evidence` | 读者能在正文里看到的证据 |
@@ -92,8 +94,8 @@
 违约代价必须是那条约束 `cost.violation` 里已经写好的内容。你可以写得更具体、更有画面，
 但**不许新增惩罚项**，更**不许把另一条约束的惩罚挪过来用**。
 
-> 反例（真实踩过）：只违反了「不问死者是谁」，却在代价里加了「失聪半日」——
-> 那是「止响之限」的惩罚。这等于凭空发明世界规则，后面的章节再也收不回来。
+> 反例（真实踩过）：只违反了「装备越级改装」，却在代价里挪用了「佣兵公会冻结频道」——
+> 那是另一条规则的惩罚。这等于凭空发明世界规则，后面的章节再也收不回来。
 
 ## 自检（输出前逐条过一遍）
 

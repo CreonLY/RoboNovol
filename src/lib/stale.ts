@@ -1,4 +1,4 @@
-import { getDb, newId, nowIso } from "./db";
+import { getDb, newId, nowIso, withTransaction } from "./db";
 import { normalizeTitle, type ChapterOutline } from "./agent/schemas";
 
 /**
@@ -13,7 +13,13 @@ import { normalizeTitle, type ChapterOutline } from "./agent/schemas";
 
 export type RefType = "character" | "thread" | "constraint";
 
-/** 记录一章的依赖。可重复调用（唯一索引保证幂等）。 */
+/**
+ * 全量同步一章的依赖（事务内先删后插）。
+ *
+ * 为什么不能只做 INSERT ON CONFLICT DO NOTHING：
+ *   作者在 Stage 3 审批编辑章纲时可能删掉某个出场角色或线索；如果不先清空旧依赖，
+ *   幽灵引用会永久残留在 chapter_refs 里，导致后续误标 stale。
+ */
 export function recordChapterRefs(
   projectId: string,
   chapterId: string,
@@ -29,19 +35,30 @@ export function recordChapterRefs(
   for (const t of outline.threadsToPlant) rows.push(["thread", normalizeTitle(t)]);
   for (const o of outline.obligations) rows.push(["constraint", o.constraintId]);
 
-  const stmt = db.prepare(
-    `INSERT INTO chapter_refs (id, project_id, chapter_id, ref_type, ref_key, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(project_id, chapter_id, ref_type, ref_key) DO NOTHING`,
-  );
+  return withTransaction(() => {
+    db.prepare("DELETE FROM chapter_refs WHERE project_id = ? AND chapter_id = ?").run(
+      projectId,
+      chapterId,
+    );
 
-  let added = 0;
-  for (const [type, key] of rows) {
-    if (!key) continue;
-    stmt.run(newId("ref"), projectId, chapterId, type, key, ts);
-    added += 1;
-  }
-  return added;
+    const stmt = db.prepare(
+      `INSERT INTO chapter_refs (id, project_id, chapter_id, ref_type, ref_key, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(project_id, chapter_id, ref_type, ref_key) DO NOTHING`,
+    );
+
+    const dedup = new Set<string>();
+    let added = 0;
+    for (const [type, key] of rows) {
+      if (!key) continue;
+      const sig = `${type}:${key}`;
+      if (dedup.has(sig)) continue;
+      dedup.add(sig);
+      stmt.run(newId("ref"), projectId, chapterId, type, key, ts);
+      added += 1;
+    }
+    return added;
+  });
 }
 
 /**

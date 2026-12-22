@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Constraint, ProjectManifest } from "../project/manifest";
+import { SceneTypeSchema } from "../cards/schema";
 
 /**
  * 章纲契约。
@@ -154,6 +155,8 @@ const OutlineObject = z.object({
     .default([]),
   threadsToPayoff: z.array(z.string().min(2)).default([]),
   emotion: z.string().min(2).default(""),
+  /** 本章主要场景类型（1~3 类），用于正文阶段从风格卡按场景动态挑选 exemplar */
+  sceneTypes: z.array(SceneTypeSchema).max(3).default([]),
   hook: z.string().min(2),
   targetWords: z.number().int(),
 
@@ -179,6 +182,8 @@ export type ChapterOutline = z.infer<typeof OutlineObject>;
 export const buildChapterOutlineSchema = (args: {
   intent: ChapterIntent;
   manifest: ProjectManifest;
+  /** 合并外部结构卡与覆盖层后的生效约束清单；未传时退回 manifest.constraints */
+  effectiveConstraints?: Constraint[];
   /** 已建档角色名。给了就在章纲阶段校验引用，而不是等到验收。 */
   characterNames?: string[];
   /** 可在本章回收的线索标题。同上。 */
@@ -186,7 +191,8 @@ export const buildChapterOutlineSchema = (args: {
 }) =>
   OutlineObject.superRefine((val, ctx) => {
     const { intent, manifest, characterNames, threadTitles } = args;
-    const byId = new Map<string, Constraint>(manifest.constraints.map((c) => [c.id, c]));
+    const pool = args.effectiveConstraints ?? manifest.constraints;
+    const byId = new Map<string, Constraint>(pool.map((c) => [c.id, c]));
 
     // 1) id 不得重复
     const seen = new Set<string>();
@@ -208,8 +214,8 @@ export const buildChapterOutlineSchema = (args: {
           code: "custom",
           path: ["obligations"],
           message:
-            `约束 ${o.constraintId} 不存在。只能用 constraints.json 里已定义的 id：` +
-            manifest.constraints.map((c) => c.id).join(" / "),
+            `约束 ${o.constraintId} 不存在。只能用生效约束清单里已定义的 id：` +
+            pool.map((c) => c.id).join(" / "),
         });
       }
     }

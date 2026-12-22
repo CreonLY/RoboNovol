@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 1,
+  "kind": "structure",
+  "serialNumber": "990bb6f5-386e-4f02-936a-f30bfb561449",
+  "id": "gulong-01",
+  "version": "1.0.0",
+  "derivedFrom": null,
+  "meta": {
+    "name": "欢乐英雄·样卡",
+    "description": "",
+    "author": "local",
+    "tags": [
+      "pov:single",
+      "ending:strong-hook",
+      "opening:direct"
+    ],
+    "testedModels": [
+      "deepseek-chat"
+    ],
+    "origin": "imported",
+    "sourceInfo": {
+      "title": "欢乐英雄",
+      "totalChars": 321978,
+      "windowsSampled": 4
+    }
+  },
+  "chapterPatterns": [
+    {
+      "id": "primary-flow",
+      "name": "主推进章型",
+      "beatFlow": [
+        "SETUP",
+        "ESCALATE",
+        "TWIST",
+        "COST",
+        "AFTERMATH",
+        "CLIFFHANGER"
+      ],
+      "guidance": "以轻快铺陈起势，用善意反噬的突转制造落差，再以散尽余财的洒脱收束，末句以处境反转悬置危机。"
+    },
+    {
+      "id": "alt-flow",
+      "name": "次级节奏章型",
+      "beatFlow": [
+        "SETUP",
+        "CHARACTER_DEPTH",
+        "ESCALATE",
+        "TWIST",
+        "COST",
+        "AFTERMATH"
+      ],
+      "guidance": "以闲谈铺陈穷困中的默契，用一件意外掉落的贵重物引爆信任危机，再以沉默、回避与独处落泪层层加压，最后以众人悄然返回形成悬置对峙。"
+    }
+  ],
+  "constraints": [
+    {
+      "id": "beat-range",
+      "name": "单章拍数节奏",
+      "scope": "chapter",
+      "statement": "每章推进拍数应控制在 6~7 拍，每拍必须有明确局势或信息增量",
+      "enforcement": {
+        "type": "numeric_range",
+        "field": "beats",
+        "min": 6,
+        "max": 7
+      },
+      "severity": "medium",
+      "onViolation": "warn"
+    },
+    {
+      "id": "single-pov",
+      "name": "单视角约束",
+      "scope": "chapter",
+      "statement": "单章只跟随一个主视点人物，不得中途无过渡切入他人内心独白",
+      "enforcement": {
+        "type": "llm_rubric",
+        "rubric": "正文是否在中途切入非主视角角色的心理独白（全知跳视角）？若是则 fail。"
+      },
+      "severity": "medium",
+      "onViolation": "warn"
+    },
+    {
+      "id": "chapter-hook",
+      "name": "章末强钩子",
+      "scope": "chapter",
+      "statement": "章末最后 200 字必须留下明确的未解风险、悬念或信息反转",
+      "enforcement": {
+        "type": "llm_rubric",
+        "rubric": "正文最后 200 字是否制造了未解决的悬念、威胁或反转？平淡收束则 fail。"
+      },
+      "severity": "high",
+      "onViolation": "rewrite"
+    },
+    {
+      "id": "direct-opening",
+      "name": "开篇直入现场",
+      "scope": "chapter",
+      "statement": "章首前两段必须直接进入动作或对话现场，禁止大段背景科普或前情复述",
+      "enforcement": {
+        "type": "llm_rubric",
+        "rubric": "正文开头前两段是否直接切入具体动作或对话？若出现大段旁白科普/复述前文则 fail。"
+      },
+      "severity": "medium",
+      "onViolation": "warn"
+    }
+  ],
+  "conflictsWith": [
+    "pov:multi-head-hop",
+    "ending:quiet-landing"
+  ],
+  "createdAt": "2026-12-22T13:15:34.365Z",
+  "updatedAt": "2026-12-22T15:57:26.944Z"
+}

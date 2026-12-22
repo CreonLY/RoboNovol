@@ -46,6 +46,15 @@ export const manifest = {
       severity: "high",
       onViolation: "block",
     },
+    {
+      id: "c-thread-ref",
+      name: "回收线索必须存在",
+      scope: "chapter",
+      statement: "threadsToPayoff 必须匹配已有线索",
+      enforcement: { type: "reference", collection: "threads", field: "title" },
+      severity: "high",
+      onViolation: "block",
+    },
   ],
 };
 
@@ -206,6 +215,86 @@ export const cases = [
   { id: "normalize/去掉「」", kind: "normalize", input: "「半枚铜钥匙」", expect: "半枚铜钥匙" },
   { id: "normalize/去掉书名号与空格", kind: "normalize", input: " 《半枚 铜钥匙》 ", expect: "半枚铜钥匙" },
   { id: "normalize/原样返回", kind: "normalize", input: "半枚铜钥匙", expect: "半枚铜钥匙" },
+
+  // ── 代码判定与章纲口径一致（P0 回归）─────────────────────────────
+  {
+    id: "det-verdict/线索回收带「」仍判定 pass（不再与章纲口径冲突）",
+    kind: "det-verdict",
+    input: {
+      outline: { ...baseOutline, threadsToPayoff: ["「半枚铜钥匙」"] },
+      characterNames: ["沈砚"],
+      threadTitles: ["半枚铜钥匙"],
+      constraintId: "c-thread-ref",
+    },
+    expect: { status: "pass" },
+  },
+  {
+    id: "det-verdict/不存在的线索回收判定 fail",
+    kind: "det-verdict",
+    input: {
+      outline: { ...baseOutline, threadsToPayoff: ["幽灵线索"] },
+      characterNames: ["沈砚"],
+      threadTitles: ["半枚铜钥匙"],
+      constraintId: "c-thread-ref",
+    },
+    expect: { status: "fail" },
+  },
+
+  // ── 卷纲定位与上下文装配（P0 回归）───────────────────────────────
+  {
+    id: "volume-arc/按估算章数定位当前卷与下一卷",
+    kind: "volume-arc",
+    input: {
+      chapterIdx: 12,
+      outline: {
+        totalChapters: 30,
+        arcs: [
+          { title: "第一卷·河漂子", goal: "引出止响代价", keyEvents: ["初遇铜钥匙", "河滩破戒"], opensThreads: ["铜钥匙"], estimatedChapters: 10 },
+          { title: "第二卷·司命司", goal: "揭开封河真相", keyEvents: ["夜探卷宗", "裴九反杀"], opensThreads: ["封河令"], estimatedChapters: 20 },
+        ],
+        notes: "",
+      },
+    },
+    expect: { arcIndex: 2, title: "第二卷·司命司", overflow: false },
+  },
+  {
+    id: "volume-arc/超出总章数收敛到末卷并标 overflow",
+    kind: "volume-arc",
+    input: {
+      chapterIdx: 45,
+      outline: {
+        totalChapters: 30,
+        arcs: [
+          { title: "第一卷·河漂子", goal: "引出止响代价", keyEvents: ["初遇铜钥匙", "河滩破戒"], opensThreads: [], estimatedChapters: 10 },
+          { title: "第二卷·司命司", goal: "揭开封河真相", keyEvents: ["夜探卷宗", "裴九反杀"], opensThreads: [], estimatedChapters: 20 },
+        ],
+        notes: "",
+      },
+    },
+    expect: { arcIndex: 2, title: "第二卷·司命司", overflow: true },
+  },
+  {
+    id: "assemble/注入已确认卷纲与前文滚动摘要",
+    kind: "assemble",
+    input: {
+      nextIdx: 6,
+      volumeOutline: {
+        totalChapters: 30,
+        arcs: [
+          { title: "第一卷·河漂子", goal: "追查城西河旧案", keyEvents: ["泥手印", "铜钥匙"], opensThreads: [], estimatedChapters: 15 },
+        ],
+        notes: "",
+      },
+      recentSummaries: [
+        { idx: 4, title: "泥手印与断绳", summary: "沈砚在门板发现湿泥手印，怀疑死尸自己走过巷口。" },
+        { idx: 5, title: "左耳", summary: "沈砚破戒听见妹妹呼救，左耳回响不再消退。" },
+      ],
+    },
+    expect: {
+      sectionNamesInclude: ["当前卷纲", "前文摘要"],
+      bodyIncludes: ["第一卷·河漂子", "追查城西河旧案", "第 4 章《泥手印与断绳》", "左耳回响不再消退"],
+    },
+  },
 ];
 
 // ── 章末写回（需要临时数据库）──────────────────────────────────────
@@ -369,4 +458,41 @@ export const applyCases = [
     },
     expect: { sceneFacts: 1, memories: [{ hits: 1, status: "active", subject: "河堤" }] },
   },
+];
+
+// ── P0 工程护栏（幂等 / 依赖清理 / 并发租约 / 乐观锁）────────────────
+export const infraCases = [
+  { id: "infra/applyOutlineThreads 重复调用幂等不插重伏笔", kind: "threads-idempotent" },
+  { id: "infra/recordChapterRefs 覆盖旧依赖不残留幽灵 stale", kind: "refs-replace" },
+  { id: "infra/startRun 拦截同章并发并在租约过期后自动释放", kind: "run-lease" },
+  { id: "infra/claimRunLease 阻止并发重复续跑", kind: "claim-lease" },
+  { id: "infra/upsertChapter 乐观锁拒绝过期版本号", kind: "chapter-optimistic-lock" },
+  // ── 迭代 A：双卡契约 / 双存储 / 风格分析 / 共识编译 / 流水线挂载 ──
+  { id: "card/防 Prompt 注入拦截 + 外部结构卡 block 自动降级 warn", kind: "card-security" },
+  { id: "card/双写 cards/ 与 SQLite（UUID + 手动版本锁）与主副卡合并", kind: "card-dual-store" },
+  { id: "card/纯代码风格 DNA 分析与跨章分层抽样", kind: "style-analyzer" },
+  { id: "card/Map-Reduce 跨章共识晋级通则并隔离单章孤例", kind: "style-consensus" },
+  { id: "card/正文装配按 sceneTypes 路由 exemplar + DNA 偏离只 warn 不阻断", kind: "style-pipeline" },
+  { id: "card/自定义试金石大纲长度与字数上限校验", kind: "custom-benchmark-limit" },
+  // ── 迭代 B：结构卡反编译归约 / 四级约束合并 / 章型模板接入 ──────
+  { id: "struct/跨章 AST 统计归约为可执行约束包与章型模板", kind: "struct-reduce" },
+  { id: "struct/四级确定性约束合并（命名空间 + 卷policy + 章override + 冲突预警）", kind: "four-tier-merge" },
+  { id: "struct/章纲上下文注入章型模板且契约认可命名空间约束 id", kind: "struct-outline-wire" },
+  // ── P1-2：Critic 专职并行审阅席 ─────────────────────────────────
+  { id: "critic/专职席位路由（全量三席并发 + 复验精准单席路由）", kind: "critic-panel-plan" },
+  { id: "critic/拍点覆盖归约（全覆 pass / 漏拍与漏钩 fail 但不阻断）", kind: "critic-beats-summary" },
+  { id: "critic/信息边界动态越界告警归约与去重", kind: "critic-info-boundary" },
+  // ── P1-1：De-Slop 通用规则源 / 时间戳回退 / 三层检测 / 补丁守卫 ──
+  { id: "slop/外部正则 ReDoS 拦截 + Markdown 词表适配器", kind: "slop-regex-md" },
+  { id: "slop/外部 Feed 同步、远端失效优雅回退历史版本与一键回滚", kind: "slop-feed-fallback" },
+  { id: "slop/三层扫描（L1词表 + L2频次阈值 + L3跨章复读与专名豁免）", kind: "slop-3tier" },
+  { id: "slop/局部手术补丁守卫（人名守恒 + 去味降分 + 单段隔离回滚）", kind: "slop-patch-guard" },
+  // ── 工作台持久化快照 / 项目管理树 / 续跑下拉缺省 ──────────────
+  { id: "workspace/章节快照完整恢复（正文 + 章纲 + 校验 + 待批准门禁 + 用量）", kind: "ws-snapshot" },
+  { id: "workspace/多项目切换与新章默认承接前一章", kind: "ws-multi-project" },
+  { id: "workspace/续跑下拉列表展示章节标题且缺省优先选中最新可续跑任务", kind: "ws-resume-default" },
+  // ── 国际化语言包契约校验 & 访谈提纲上传 ─────────────────────────
+  { id: "i18n/languages zh.json 与 en.json 键名 1:1 对齐且无空译文", kind: "i18n-parity" },
+  { id: "i18n/动态扫描 languages/ 目录并拦截路径穿越 code", kind: "i18n-discovery" },
+  { id: "bible/访谈支持上传 txt/md 提纲并自动拼装抽取 Prompt", kind: "bible-attachment" },
 ];

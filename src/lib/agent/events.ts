@@ -67,6 +67,16 @@ export type AgentEvent =
   | { type: "revision"; text: string }
   /** 低于硬下限后的定向扩写结果（met=false 表示扩写后仍不达标） */
   | { type: "expanded"; text: string; words: number; met: boolean }
+  /** 段落级局部去 AI 味润色结果 */
+  | {
+      type: "polished";
+      text: string;
+      replaced: number;
+      rolledBack: number;
+      beforeScore: number;
+      afterScore: number;
+      model: string;
+    }
   /** 章末事实已写回（世界状态发生变化） */
   | {
       type: "state";

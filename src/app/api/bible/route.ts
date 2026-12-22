@@ -18,12 +18,18 @@ export const dynamic = "force-dynamic";
 const BodySchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("chat"),
-    message: z.string().min(1).max(2000),
+    message: z.string().max(4000).default(""),
+    attachment: z
+      .object({
+        filename: z.string().min(1).max(160),
+        content: z.string().min(1).max(30000),
+      })
+      .optional(),
     history: z
       .array(
         z.object({
           role: z.enum(["user", "assistant"]),
-          content: z.string().max(4000),
+          content: z.string().max(6000),
         }),
       )
       .max(40)
@@ -81,12 +87,19 @@ export async function POST(req: Request) {
 
   try {
     if (body.action === "chat") {
+      if (!body.message.trim() && !body.attachment) {
+        return Response.json(
+          { error: "请输入对话内容或上传提纲文件" },
+          { status: 422 },
+        );
+      }
       const current = loadBible(project);
       const result = await interviewTurn({
         cfg,
         history: body.history,
         current,
         message: body.message,
+        attachment: body.attachment,
       });
       // 每轮都落盘：关掉页面不丢
       saveBibleDraft(project.id, result.bible);

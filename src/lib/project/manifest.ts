@@ -1,6 +1,27 @@
 import fs from "node:fs";
 import path from "node:path";
-import { z } from "zod";
+import { getOrCreateDefaultProject } from "../db";
+import {
+  ConstraintOverrideSchema,
+  ConstraintSchema,
+  EnforcementSchema,
+  ProjectManifestSchema,
+  type Constraint,
+  type ConstraintOverride,
+  type Enforcement,
+  type ProjectManifest,
+} from "./constraint-schema";
+
+export {
+  ConstraintOverrideSchema,
+  ConstraintSchema,
+  EnforcementSchema,
+  ProjectManifestSchema,
+  type Constraint,
+  type ConstraintOverride,
+  type Enforcement,
+  type ProjectManifest,
+};
 
 /**
  * 项目法条（constraints.json）的加载与校验。
@@ -14,92 +35,6 @@ import { z } from "zod";
  * 数据库里放的是**会变的状态**（人物状态、线索状态、run、账本）；
  * 文件里放的是**不变的法则**。这条分界线要守住。
  */
-
-const EnforcementSchema = z.discriminatedUnion("type", [
-  z.object({
-    type: z.literal("reference"),
-    collection: z.enum(["characters", "threads"]),
-    field: z.string().min(1),
-  }),
-  z.object({
-    type: z.literal("numeric_range"),
-    field: z.enum(["wordCount", "beats"]),
-    min: z.number(),
-    max: z.number(),
-  }),
-  z.object({
-    type: z.literal("forbidden_pattern"),
-    patterns: z.array(z.string().min(1)).min(1),
-    flags: z.string().default(""),
-  }),
-  z.object({
-    type: z.literal("llm_rubric"),
-    rubric: z.string().min(10),
-  }),
-]);
-
-export const ConstraintSchema = z
-  .object({
-    id: z
-      .string()
-      .regex(/^[a-z0-9-]+$/, "id 只能用小写字母、数字和连字符"),
-    name: z.string().min(1),
-    scope: z.enum(["world", "character", "chapter", "text"]),
-    subject: z.string().optional(),
-    statement: z.string().min(4),
-    cost: z
-      .object({
-        baseline: z.string().default(""),
-        violation: z.string().min(4),
-        escalation: z.string().min(4),
-      })
-      .optional(),
-    enforcement: EnforcementSchema,
-    severity: z.enum(["high", "medium", "low"]),
-    onViolation: z.enum(["block", "rewrite", "warn"]),
-  })
-  .superRefine((c, ctx) => {
-    if (c.scope === "character" && !c.subject) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["subject"],
-        message: "scope 为 character 时必须指定 subject（对应人物名）",
-      });
-    }
-  });
-
-export const ProjectManifestSchema = z
-  .object({
-    $schema: z.string().optional(),
-    projectId: z.string().min(1),
-    version: z.number().int().min(1),
-    updatedAt: z.string(),
-    defaults: z
-      .object({
-        targetWords: z.object({ min: z.number().int(), max: z.number().int() }),
-        /** 情境记忆的存活章数：超过且未被再次提到就过期 */
-        memoryTtl: z.number().int().min(1).max(10).default(3),
-      })
-      .default({ targetWords: { min: 2000, max: 3200 }, memoryTtl: 3 }),
-    constraints: z.array(ConstraintSchema).min(1),
-  })
-  .superRefine((m, ctx) => {
-    const seen = new Set<string>();
-    for (const c of m.constraints) {
-      if (seen.has(c.id)) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["constraints"],
-          message: `约束 id 重复：${c.id}`,
-        });
-      }
-      seen.add(c.id);
-    }
-  });
-
-export type Enforcement = z.infer<typeof EnforcementSchema>;
-export type Constraint = z.infer<typeof ConstraintSchema>;
-export type ProjectManifest = z.infer<typeof ProjectManifestSchema>;
 
 /** 去掉 // 与 /* *\/ 注释，但不动字符串里的内容。JSONC 不引依赖，自己剥。 */
 export function stripJsonc(src: string): string {
@@ -156,10 +91,40 @@ export function stripJsonc(src: string): string {
 }
 
 export function manifestPath(): string {
-  return (
-    process.env.NOVELHELPER_MANIFEST ??
-    path.join(process.cwd(), "projects", "yaqing", "constraints.json")
-  );
+  if (process.env.NOVELHELPER_MANIFEST) {
+    return process.env.NOVELHELPER_MANIFEST;
+  }
+  try {
+    const project = getOrCreateDefaultProject();
+    if (project.manifest_path) {
+      const candidate = path.isAbsolute(project.manifest_path)
+        ? project.manifest_path
+        : path.join(process.cwd(), project.manifest_path);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  } catch {
+    // DB 尚未初始化时直接走默认路径
+  }
+  return path.join(process.cwd(), "projects", "starmerc", "constraints.json");
+}
+
+/** 扫描 projects/ 目录下可用的 constraints.json（供新建项目时选择）。 */
+export function listAvailableManifests(): Array<{ label: string; relPath: string }> {
+  const root = path.join(process.cwd(), "projects");
+  if (!fs.existsSync(root)) return [];
+  const entries = fs.readdirSync(root, { withFileTypes: true });
+  const out: Array<{ label: string; relPath: string }> = [];
+  for (const e of entries) {
+    if (!e.isDirectory()) continue;
+    const file = path.join(root, e.name, "constraints.json");
+    if (fs.existsSync(file)) {
+      out.push({
+        label: e.name,
+        relPath: path.posix.join("projects", e.name, "constraints.json"),
+      });
+    }
+  }
+  return out;
 }
 
 type CacheEntry = { path: string; mtimeMs: number; manifest: ProjectManifest };
@@ -223,4 +188,161 @@ export function activeConstraints(
 
 export function findConstraint(id: string): Constraint | undefined {
   return loadManifest().constraints.find((c) => c.id === id);
+}
+
+export type StructureCardInput = {
+  id: string;
+  version: string;
+  meta: { name: string; tags: string[] };
+  conflictsWith: string[];
+  chapterPatterns: Array<{ id: string; name: string; beatFlow: string[]; guidance: string }>;
+  constraints: Constraint[];
+};
+
+export type MergeLogEntry = {
+  constraintId: string;
+  source: string;
+  layer: "structure-card" | "project" | "volume-policy" | "chapter-override";
+  action: "added" | "overridden" | "disabled";
+  detail: string;
+};
+
+export type ResolvedConstraints = {
+  constraints: Constraint[];
+  chapterPatterns: Array<{
+    cardId: string;
+    cardName: string;
+    id: string;
+    name: string;
+    beatFlow: string[];
+    guidance: string;
+  }>;
+  mergeLog: MergeLogEntry[];
+  warnings: string[];
+};
+
+/**
+ * 四级确定性约束合并器（对应 design.md §12.3）：
+ *   ① 外部 Structure Card 展开（带命名空间前缀 <cardId>:<ruleId>）
+ *   ② 项目自有 constraints.json（含项目级 overrides）
+ *   ③ 卷合同 policy
+ *   ④ 章契约 override（作者显式豁免，最高优先级）
+ *
+ * 性质：确定性、可审计（输出 mergeLog）、LLM 不可改写。
+ */
+export function resolveEffectiveConstraints(args: {
+  manifest: ProjectManifest;
+  structureCards?: StructureCardInput[];
+  volumePolicies?: ConstraintOverride[];
+  chapterOverrides?: ConstraintOverride[];
+  characterNames: string[];
+}): ResolvedConstraints {
+  const map = new Map<string, Constraint>();
+  const mergeLog: MergeLogEntry[] = [];
+  const warnings: string[] = [];
+  const chapterPatterns: ResolvedConstraints["chapterPatterns"] = [];
+
+  const cards = args.structureCards ?? [];
+
+  // 语义冲突静态检查（挂载多张结构卡时提前预警）
+  for (let i = 0; i < cards.length; i++) {
+    for (let j = i + 1; j < cards.length; j++) {
+      const a = cards[i];
+      const b = cards[j];
+      const hit =
+        a.conflictsWith.some((t) => b.meta.tags.includes(t) || t === b.id) ||
+        b.conflictsWith.some((t) => a.meta.tags.includes(t) || t === a.id);
+      if (hit) {
+        warnings.push(`结构卡「${a.meta.name}」与「${b.meta.name}」存在声明冲突，请检查规则兼容性`);
+      }
+    }
+  }
+
+  // ① 展开外部结构卡（加命名空间前缀，天然避免 id 碰撞且可追溯来源）
+  for (const card of cards) {
+    for (const p of card.chapterPatterns) {
+      chapterPatterns.push({
+        cardId: card.id,
+        cardName: card.meta.name,
+        ...p,
+      });
+    }
+    for (const c of card.constraints) {
+      const namespacedId = `${card.id}:${c.id}`;
+      map.set(namespacedId, { ...c, id: namespacedId });
+      mergeLog.push({
+        constraintId: namespacedId,
+        source: `${card.id}@${card.version}`,
+        layer: "structure-card",
+        action: "added",
+        detail: `来自结构卡「${card.meta.name}」（${c.severity}/${c.onViolation}）`,
+      });
+    }
+  }
+
+  // ② 项目自有 constraints.json（世界法条优先级高于外部结构卡）
+  for (const c of args.manifest.constraints) {
+    map.set(c.id, { ...c });
+    mergeLog.push({
+      constraintId: c.id,
+      source: `manifest@v${args.manifest.version}`,
+      layer: "project",
+      action: "added",
+      detail: `项目法条（${c.severity}/${c.onViolation}）`,
+    });
+  }
+
+  const applyOverrides = (
+    list: ConstraintOverride[] | undefined,
+    layer: "project" | "volume-policy" | "chapter-override",
+  ) => {
+    if (!list?.length) return;
+    for (const ov of list) {
+      const current = map.get(ov.constraintId);
+      if (!current) {
+        warnings.push(`覆盖目标约束「${ov.constraintId}」不存在（layer=${layer}），已忽略`);
+        continue;
+      }
+      if (ov.action === "disable") {
+        map.delete(ov.constraintId);
+        mergeLog.push({
+          constraintId: ov.constraintId,
+          source: ov.by,
+          layer,
+          action: "disabled",
+          detail: ov.reason ? `已关闭：${ov.reason}` : "已关闭",
+        });
+      } else {
+        const next: Constraint = {
+          ...current,
+          severity: ov.severity ?? current.severity,
+          onViolation: ov.onViolation ?? current.onViolation,
+        };
+        map.set(ov.constraintId, next);
+        mergeLog.push({
+          constraintId: ov.constraintId,
+          source: ov.by,
+          layer,
+          action: "overridden",
+          detail:
+            `${current.severity}/${current.onViolation} → ${next.severity}/${next.onViolation}` +
+            (ov.reason ? `（${ov.reason}）` : ""),
+        });
+      }
+    }
+  };
+
+  // ②b 项目级 overrides（允许关闭/降级某条外部结构卡规则而不改卡文件）
+  applyOverrides(args.manifest.overrides, "project");
+  // ③ 卷级 policy
+  applyOverrides(args.volumePolicies, "volume-policy");
+  // ④ 章级显式 override（最高优先级）
+  applyOverrides(args.chapterOverrides, "chapter-override");
+
+  const constraints = [...map.values()].filter((c) => {
+    if (c.scope === "character") return args.characterNames.includes(c.subject ?? "");
+    return true;
+  });
+
+  return { constraints, chapterPatterns, mergeLog, warnings };
 }

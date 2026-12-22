@@ -211,11 +211,58 @@ export function saveVolumes(projectId: string, outline: VolumeOutline, confirmed
 
 // ── 模型调用 ──────────────────────────────────────────────────────────
 
+export function buildInterviewUserPrompt(args: {
+  history: { role: "user" | "assistant"; content: string }[];
+  current: BibleDraft;
+  message: string;
+  attachment?: { filename: string; content: string };
+}): string {
+  const parts: string[] = [
+    "## 当前 Bible 草案",
+    JSON.stringify(args.current, null, 2),
+  ];
+
+  const recent = args.history.slice(-20);
+  if (recent.length > 0) {
+    parts.push(
+      "",
+      "## 已聊过的内容",
+      ...recent.map((h) => `${h.role === "user" ? "作者" : "你"}：${h.content}`),
+    );
+  }
+
+  if (args.attachment && args.attachment.content.trim().length > 0) {
+    parts.push(
+      "",
+      `## 作者上传的提纲文件（${args.attachment.filename}）`,
+      "请从这份提纲文本中充分提取书名、题材、核心设定、理念、阅读体验、早期高光锚点和主要角色（含目标/已知/不知道/约束），合并写入下方的完整 Bible 草案，并在回复中总结你提取到的内容以及还缺失的维度。",
+      "```text",
+      args.attachment.content.trim().slice(0, 30000),
+      "```",
+    );
+  }
+
+  const userMsg =
+    args.message.trim() ||
+    "请根据我上传的提纲文件梳理并更新完整的 Story Bible 草案，同时指出还有哪些关键设定待补全。";
+
+  parts.push(
+    "",
+    "## 作者刚说",
+    userMsg,
+    "",
+    "请复述你记下的，问下一个问题，并输出更新后的完整 Bible 草案。",
+  );
+
+  return parts.join("\n");
+}
+
 export async function interviewTurn(args: {
   cfg: ModelConfig;
   history: { role: "user" | "assistant"; content: string }[];
   current: BibleDraft;
   message: string;
+  attachment?: { filename: string; content: string };
   signal?: AbortSignal;
 }): Promise<z.infer<typeof InterviewReplySchema>> {
   const messages: ChatMessage[] = [
@@ -225,18 +272,7 @@ export async function interviewTurn(args: {
     },
     {
       role: "user",
-      content: [
-        "## 当前 Bible 草案",
-        JSON.stringify(args.current, null, 2),
-        "",
-        "## 已聊过的内容",
-        ...args.history.slice(-20).map((h) => `${h.role === "user" ? "作者" : "你"}：${h.content}`),
-        "",
-        "## 作者刚说",
-        args.message,
-        "",
-        "请复述你记下的，问下一个问题，并输出更新后的完整 Bible 草案。",
-      ].join("\n"),
+      content: buildInterviewUserPrompt(args),
     },
   ];
 

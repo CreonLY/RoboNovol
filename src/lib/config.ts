@@ -32,9 +32,11 @@ export const ROLE_NAMES = [
   "expand",
   "critic",
   "revise",
+  "polish",
   "extract",
   "bible",
   "volumes",
+  "style",
 ] as const;
 
 export type RoleName = (typeof ROLE_NAMES)[number];

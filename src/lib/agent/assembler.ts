@@ -1,7 +1,10 @@
 import type { ChatMessage } from "../llm/gateway";
 import { estimateTokens } from "../llm/gateway";
 import type { CharacterRow, MemoryItemRow, ProjectRow, ThreadRow } from "../db";
-import type { Constraint } from "../project/manifest";
+import type { Constraint, ResolvedConstraints } from "../project/manifest";
+import type { VolumeOutline } from "../story/bible";
+import type { ResolvedStyleProfile } from "../cards/store";
+import { renderStyleCardPrompt } from "../cards/style-compiler";
 import type { ChapterIntent, ChapterOutline } from "./schemas";
 import { loadConstitution, loadDraftSkill, loadOutlineSkill } from "./prompts";
 
@@ -23,6 +26,12 @@ export const DEFAULT_TOKEN_BUDGET = 12_000;
 
 const OPTIONAL_SHARE = 0.35;
 
+export type ChapterSummaryItem = {
+  idx: number;
+  title: string;
+  summary: string;
+};
+
 export type StoryState = {
   project: ProjectRow;
   characters: CharacterRow[];
@@ -30,6 +39,14 @@ export type StoryState = {
   constraints: Constraint[];
   /** 情境记忆：最近几章发生过、但还没升格成线索的事 */
   memories: MemoryItemRow[];
+  /** 已确认的卷级骨架（阶段 2 产物，未确认不注入） */
+  volumeOutline?: VolumeOutline | null;
+  /** 前若干章的滚动摘要（按章序升序），填补"开书设定"与"上章结尾"之间的中程记忆空白 */
+  recentSummaries?: ChapterSummaryItem[];
+  /** 已挂载的风格卡配置（有则替代静态 style_sample，按场景动态注入 exemplar） */
+  styleProfile?: ResolvedStyleProfile | null;
+  /** 已挂载的结构卡章型模板（供章纲组织节奏参考） */
+  chapterPatterns?: ResolvedConstraints["chapterPatterns"];
   previousTail: string;
   nextIdx: number;
 };
@@ -319,41 +336,165 @@ const INTENT_TEXT: Record<ChapterIntent["mode"], string> = {
     "更不要把该发生的越界改写成一个更安全的替代情节。",
 };
 
-/** 章纲阶段：需要"看得到全局"，所以带全部未回收线索和前文结尾。 */
+function renderProjectBrief(project: ProjectRow): string {
+  return [
+    `标题：${project.title}`,
+    project.genre ? `题材：${project.genre}` : "",
+    project.premise ? `核心设定：${project.premise}` : "",
+    project.theme ? `核心理念：${project.theme}` : "",
+    project.reading_experience ? `预期阅读体验：${project.reading_experience}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+export type LocatedArc = {
+  arcIndex: number;
+  totalArcs: number;
+  startChapter: number;
+  endChapter: number;
+  overflow: boolean;
+  arc: VolumeOutline["arcs"][number];
+  nextArc?: VolumeOutline["arcs"][number];
+};
+
+/**
+ * 确定性卷纲定位：按各卷 estimatedChapters 累加区间，算出当前章落在第几卷。
+ * 超出总估算章数时收敛到最后一卷并标记 overflow，不静默丢弃卷目标。
+ */
+export function locateCurrentArc(
+  outline: VolumeOutline,
+  chapterIdx: number,
+): LocatedArc | null {
+  if (!outline.arcs.length) return null;
+  let cursor = 1;
+  for (let i = 0; i < outline.arcs.length; i++) {
+    const arc = outline.arcs[i];
+    const startChapter = cursor;
+    const endChapter = cursor + arc.estimatedChapters - 1;
+    if (chapterIdx <= endChapter) {
+      return {
+        arcIndex: i + 1,
+        totalArcs: outline.arcs.length,
+        startChapter,
+        endChapter,
+        overflow: false,
+        arc,
+        nextArc: outline.arcs[i + 1],
+      };
+    }
+    cursor = endChapter + 1;
+  }
+  const lastIdx = outline.arcs.length - 1;
+  const last = outline.arcs[lastIdx];
+  const endChapter = cursor - 1;
+  const startChapter = endChapter - last.estimatedChapters + 1;
+  return {
+    arcIndex: lastIdx + 1,
+    totalArcs: outline.arcs.length,
+    startChapter,
+    endChapter,
+    overflow: true,
+    arc: last,
+  };
+}
+
+export function renderVolumeContext(
+  outline: VolumeOutline | null | undefined,
+  chapterIdx: number,
+): string {
+  if (!outline) return "";
+  const located = locateCurrentArc(outline, chapterIdx);
+  if (!located) return "";
+
+  const { arc, arcIndex, totalArcs, startChapter, endChapter, overflow, nextArc } = located;
+  const progress = overflow
+    ? `已超出规划区间（预计第 ${startChapter}~${endChapter} 章，当前第 ${chapterIdx} 章），请尽快收束本卷`
+    : `预计第 ${startChapter}~${endChapter} 章（本章为卷内第 ${Math.max(1, chapterIdx - startChapter + 1)}/${arc.estimatedChapters} 章）`;
+
+  const lines = [
+    `全书规划约 ${outline.totalChapters} 章｜当前进度：第 ${arcIndex}/${totalArcs} 卷「${arc.title}」（${progress}）`,
+    `- 本卷核心目标：${arc.goal}`,
+    `- 本卷关键事件：${arc.keyEvents.join("；")}`,
+  ];
+  if (arc.opensThreads.length) {
+    lines.push(`- 本卷待开启线索：${arc.opensThreads.join("、")}`);
+  }
+  if (nextArc) {
+    lines.push(`- 下一卷衔接预告：「${nextArc.title}」——${nextArc.goal}`);
+  }
+  return lines.join("\n");
+}
+
+export function renderRecentSummaries(
+  summaries: ChapterSummaryItem[] | undefined,
+  maxItems = 8,
+): string {
+  if (!summaries || summaries.length === 0) return "";
+  return summaries
+    .slice(-maxItems)
+    .map((s) => `- 第 ${s.idx} 章${s.title ? `《${s.title}》` : ""}：${s.summary.trim()}`)
+    .join("\n");
+}
+
+function renderChapterPatterns(
+  patterns: ResolvedConstraints["chapterPatterns"] | undefined,
+): string {
+  if (!patterns || patterns.length === 0) return "";
+  return patterns
+    .map(
+      (p) =>
+        `- [${p.cardName} · ${p.name}] 拍点流：${p.beatFlow.join(" → ")}\n  说明：${p.guidance}`,
+    )
+    .join("\n");
+}
+
+/** 章纲阶段：需要"看得到全局"，所以带全部未回收线索、卷纲、滚动摘要和前文结尾。 */
 export function assembleOutlineContext(
   state: StoryState,
   brief: string,
   budget = DEFAULT_TOKEN_BUDGET,
   intent: ChapterIntent = { mode: "auto", constraintIds: [] },
 ): Assembled {
+  const volumeSection = renderVolumeContext(state.volumeOutline, state.nextIdx);
+  const summarySection = renderRecentSummaries(state.recentSummaries, 8);
+  const patternSection = renderChapterPatterns(state.chapterPatterns);
+
   const sections: Sec[] = [
     {
       name: "作品设定",
-      content: [
-        `标题：${state.project.title}`,
-        state.project.genre ? `题材：${state.project.genre}` : "",
-        state.project.premise ? `核心设定：${state.project.premise}` : "",
-      ]
-        .filter(Boolean)
-        .join("\n"),
+      content: renderProjectBrief(state.project),
     },
+    ...(volumeSection
+      ? [{ name: "当前卷纲（阶段 2 已确认骨架）", content: volumeSection }]
+      : []),
+    ...(patternSection
+      ? [{ name: "结构卡章型模板（按需选用一种节奏骨架）", content: patternSection, optional: true }]
+      : []),
     {
       name: "项目约束（法条，见 constraints.json）",
       content:
         renderConstraints(state.constraints) +
         "\n\n【使用纪律】代价只能取自某条约束已定义的「违约代价」。\n" +
         "禁止发明新的惩罚项，也禁止把没被违反的那条约束的惩罚挪用过来" +
-        "（例如破了「不问死者是谁」，却罚「失聪半日」——那是「止响之限」的惩罚）。",
+        "（例如违反了规则 A，却套用规则 B 的惩罚条款）。",
     },
     {
-      name: "风格样本（仅用于判断节奏与语感）",
-      content: state.project.style_sample
-        ? clip(state.project.style_sample, 1500)
-        : "（作者未提供样本，按网文通用节奏处理：短段落、强钩子、多对话。）",
+      name: state.styleProfile
+        ? `风格卡（${state.styleProfile.primary.meta.name} v${state.styleProfile.primary.version}，仅用于判断节奏）`
+        : "风格样本（仅用于判断节奏与语感）",
+      content: state.styleProfile
+        ? renderStyleCardPrompt(state.styleProfile, [], 1)
+        : state.project.style_sample
+          ? clip(state.project.style_sample, 1500)
+          : "（作者未提供样本，按网文通用节奏处理：短段落、强钩子、多对话。）",
       optional: true,
     },
     { name: "人物档案", content: renderCharacters(state.characters) },
     { name: "未回收线索", content: renderThreads(state.openThreads, state.nextIdx) },
+    ...(summarySection
+      ? [{ name: "前文摘要（近章滚动回顾，防中程断片）", content: summarySection }]
+      : []),
     {
       name: "近期情境（可能已过期，仅供连续性参考）",
       content: renderMemories(state.memories, state.nextIdx),
@@ -399,30 +540,36 @@ export function assembleDraftContext(
       outline.threadsToPayoff.includes(t.title) ||
       outline.threadsToPlant.some((p) => p.includes(t.title) || t.title.includes(p)),
   );
+  const volumeSection = renderVolumeContext(state.volumeOutline, state.nextIdx);
+  const summarySection = renderRecentSummaries(state.recentSummaries, 5);
 
   const sections: Sec[] = [
     {
       name: "作品设定",
-      content: [
-        `标题：${state.project.title}`,
-        state.project.genre ? `题材：${state.project.genre}` : "",
-        state.project.premise ? `核心设定：${state.project.premise}` : "",
-      ]
-        .filter(Boolean)
-        .join("\n"),
+      content: renderProjectBrief(state.project),
     },
+    ...(volumeSection
+      ? [{ name: "当前卷纲（仅定位走向，不剧透后续章）", content: volumeSection, optional: true }]
+      : []),
     {
       name: "项目约束（含代价梯度，违反即重写）",
       content: renderConstraints(state.constraints),
     },
     {
-      name: "风格样本（模仿其句长与对话密度，不要抄内容）",
-      content: state.project.style_sample
-        ? clip(state.project.style_sample, 2000)
-        : "（作者未提供样本，按网文通用语感：短句为主、对话驱动。）",
+      name: state.styleProfile
+        ? `风格卡（${state.styleProfile.primary.meta.name} v${state.styleProfile.primary.version}${state.styleProfile.secondary ? ` + ${state.styleProfile.secondary.meta.name}` : ""}，按场景动态挂载）`
+        : "风格样本（模仿其句长与对话密度，不要抄内容）",
+      content: state.styleProfile
+        ? renderStyleCardPrompt(state.styleProfile, outline.sceneTypes ?? [], 2)
+        : state.project.style_sample
+          ? clip(state.project.style_sample, 2000)
+          : "（作者未提供样本，按网文通用语感：短句为主、对话驱动。）",
       optional: true,
     },
     { name: "人物档案（注意每个人的「不知道」）", content: renderCharacters(state.characters) },
+    ...(summarySection
+      ? [{ name: "前文摘要（近章回顾，仅供衔接）", content: summarySection, optional: true }]
+      : []),
     {
       name: "近期情境（环境事实，可能已过期）",
       content: renderMemories(state.memories, state.nextIdx),

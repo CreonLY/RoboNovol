@@ -1,0 +1,143 @@
+{
+  "$schema": "./constraints.schema.json",
+  "projectId": "novel_starmerc",
+  "version": 1,
+  "updatedAt": "2026-12-22T22:55:00+08:00",
+
+  // 全书默认值：明快星际雇佣兵节奏
+  "defaults": {
+    "targetWords": { "min": 2600, "max": 3200 },
+    "memoryTtl": 3
+  },
+
+  "constraints": [
+    // ── 世界级：1-9 级装备改装与功率硬约束（直观可验证升级与违约） ──
+    {
+      "id": "equip-tier-cap",
+      "name": "装备升级与反应堆功率锁",
+      "scope": "world",
+      "statement": "全星域舰载装备分 T1~T9 九级。单次升级不得跨级跳升（如 T2 只能升到 T3，不能直跳 T5），且主炮/护盾/引擎/雷达任意子系统等级不得超过当前反应堆等级 + 1",
+      "cost": {
+        "baseline": "合规改装需支付对应星币并在星港停靠校准至少 6 小时，期间战舰仅维持基础维生与低功率待机",
+        "violation": "强行越级安装或绕过反应堆上限会导致主电网过载，当场烧毁至少一套非核心模块并令反应堆强制冷却停机半日",
+        "escalation": "必须在「至少一套硬件实际降级/报废」或「停机延误导致任务/船员陷入真实危机」上明显重于常规停港校准"
+      },
+      "enforcement": {
+        "type": "llm_rubric",
+        "rubric": "本章是否出现装备跨级跳升（跳过中间等级）或子系统等级高于反应堆等级+1？若有：① 同一场景内是否写出主电网过载及硬件损毁/停机半日；② 代价是否明显重于常规停港校准。任一项缺失即 fail。"
+      },
+      "severity": "high",
+      "onViolation": "rewrite"
+    },
+
+    {
+      "id": "overclock-limit",
+      "name": "反应堆 120% 超频红线",
+      "scope": "world",
+      "statement": "战斗中不得将反应堆输出连续推至 120% 以上强行超频驱动主炮或引擎",
+      "cost": {
+        "baseline": "100% 常规满载交火后，散热片发红、消耗弹药与冷却液，返港常规补给即可恢复",
+        "violation": "突破 120% 超频会触发磁约束失稳，当场导致被超频的主炮或引擎永久降级 1 级（例如 T3 降回 T2），必须进正规船坞大修才能恢复",
+        "escalation": "必须明确写出具体装备等级下降 1 级或船体核心结构不可逆损伤，不能只写「警报响了、船身晃了晃」就没事"
+      },
+      "enforcement": {
+        "type": "llm_rubric",
+        "rubric": "正文是否写出角色将反应堆推过 120% 超频？若有，是否在同一场景兑现了「装备等级下降 1 级」或「必须进坞大修的不可逆损伤」？只写警报响却毫发无伤即 fail。"
+      },
+      "severity": "high",
+      "onViolation": "rewrite"
+    },
+
+    {
+      "id": "guild-contract",
+      "name": "自由星域佣兵契约红线",
+      "scope": "world",
+      "statement": "在佣兵公会备案接单后，不得在任务中途毁约倒戈或私吞雇主明面标注的货物",
+      "cost": {
+        "baseline": "按约履约交付可结清星币尾款并提升公会信誉等级",
+        "violation": "中途违约会被公会拉入星域灰名单，所有正规星港停泊与维修费翻倍，且赏金接单频道冻结 30 天",
+        "escalation": "必须写出公会系统实时扣分/灰名单生效或星港拒绝补给的具体后果，不可一句带过"
+      },
+      "enforcement": {
+        "type": "llm_rubric",
+        "rubric": "本章主角团队是否在中途毁约或私吞雇主货物？若有，是否写出了佣兵公会灰名单或星港封锁等具体制裁后果？"
+      },
+      "severity": "medium",
+      "onViolation": "rewrite"
+    },
+
+    // ── 人物级：信息边界（防船长提前剧透） ──────────────────────────
+    {
+      "id": "know-beacon",
+      "name": "陆燃暂不知货箱内含 T9 坐标",
+      "scope": "character",
+      "subject": "陆燃",
+      "statement": "在破解军用加密封条前，陆燃不得知道三号货箱里装的是「T9 旧帝国跃迁核心坐标」",
+      "enforcement": {
+        "type": "llm_rubric",
+        "rubric": "陆燃是否说出或笃定推断出三号货箱内是「T9 跃迁核心坐标」？仅吐槽货物太贵、来路不对或怀疑是军品不算违反；直接点破具体内容或他人告知则算违反。"
+      },
+      "severity": "medium",
+      "onViolation": "warn"
+    },
+
+    // ── 章节级：纯代码判定 ──────────────────────────────────────────
+    {
+      "id": "cast-ref",
+      "name": "出场角色必须已建档",
+      "scope": "chapter",
+      "statement": "章纲 characters 只能引用已建档角色",
+      "enforcement": {
+        "type": "reference",
+        "collection": "characters",
+        "field": "name"
+      },
+      "severity": "high",
+      "onViolation": "block"
+    },
+
+    {
+      "id": "thread-ref",
+      "name": "回收线索必须存在",
+      "scope": "chapter",
+      "statement": "threadsToPayoff 必须逐字匹配已有线索标题",
+      "enforcement": {
+        "type": "reference",
+        "collection": "threads",
+        "field": "title"
+      },
+      "severity": "high",
+      "onViolation": "block"
+    },
+
+    {
+      "id": "word-range",
+      "name": "单章字数",
+      "scope": "chapter",
+      "statement": "单章正文 2600~3200 字。下限是硬的（不足会强制扩写一次）；上限是软的（最多容忍 +20%）",
+      "enforcement": {
+        "type": "numeric_range",
+        "field": "wordCount",
+        "min": 2600,
+        "max": 3840
+      },
+      "severity": "medium",
+      "onViolation": "warn"
+    },
+
+    // ── 文本级：正则，零成本 ────────────────────────────────────────
+    {
+      "id": "banned-words",
+      "name": "禁用出戏表达",
+      "scope": "text",
+      "statement": "科幻雇佣兵世界观下不得出现系统面板、修仙术语或低俗网游提示词",
+      "enforcement": {
+        "type": "forbidden_pattern",
+        "patterns": ["系统提示", "叮，", "属性面板", "宿主", "灵气", "筑基", "妥妥的"],
+        "flags": "i"
+      },
+      "severity": "medium",
+      "onViolation": "warn"
+    }
+  ]
+}
