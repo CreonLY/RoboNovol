@@ -154,7 +154,7 @@ body {
 }
 
 .brand-v-bridge {
-  color: var(--text);
+  color: var(--warn);
 }
 
 .brand-suffix {

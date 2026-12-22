@@ -40,9 +40,12 @@ export function BrandLogo({ suffix, href }: BrandLogoProps) {
         <circle cx="9.0" cy="10.4" r="0.55" fill="var(--panel)" />
         <circle cx="16.0" cy="10.4" r="0.55" fill="var(--panel)" />
 
-        {/* 右：novol 圆框鼻眼镜（镜框与 V 字鼻梁同为墨/浅主色，向左回望） */}
+        {/* 中间微距对视光点 */}
+        <circle cx="22.8" cy="11.2" r="1.15" fill="var(--warn)" />
+
+        {/* 右：novol 圆框鼻眼镜（橙金 V 字鼻梁，向左回望） */}
         <circle
-          cx="29.5"
+          cx="30.2"
           cy="11.2"
           r="4.5"
           stroke="var(--text)"
@@ -50,7 +53,7 @@ export function BrandLogo({ suffix, href }: BrandLogoProps) {
           fill="var(--panel)"
         />
         <circle
-          cx="39.9"
+          cx="40.4"
           cy="11.2"
           r="4.5"
           stroke="var(--text)"
@@ -58,16 +61,16 @@ export function BrandLogo({ suffix, href }: BrandLogoProps) {
           fill="var(--panel)"
         />
         <path
-          d="M33.6 10.2 L34.7 12.6 L35.8 10.2"
-          stroke="var(--text)"
+          d="M34.3 10.2 L35.3 12.6 L36.3 10.2"
+          stroke="var(--warn)"
           strokeWidth="1.7"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
-        <circle cx="28.1" cy="11.2" r="1.5" fill="var(--text)" />
-        <circle cx="38.5" cy="11.2" r="1.5" fill="var(--text)" />
-        <circle cx="27.5" cy="10.6" r="0.55" fill="var(--panel)" />
-        <circle cx="37.9" cy="10.6" r="0.55" fill="var(--panel)" />
+        <circle cx="28.8" cy="11.2" r="1.5" fill="var(--text)" />
+        <circle cx="39.0" cy="11.2" r="1.5" fill="var(--text)" />
+        <circle cx="28.2" cy="10.6" r="0.55" fill="var(--panel)" />
+        <circle cx="38.4" cy="10.6" r="0.55" fill="var(--panel)" />
       </svg>
 
       <span className="brand-wordmark">
