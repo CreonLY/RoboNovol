@@ -1,14 +1,14 @@
-# NovelHelper 设计文档
+# RoboNovol 设计文档
 
-> 状态：草案 v0.2
-> 最后更新：2026-11-21
-> 本文记录**产品意图与结构设计**。实现现状见 README.md；已定决策在第 10 节。
+> 状态：v0.5（工程基线与核心闭环已落地）
+> 最后更新：2026-12-23
+> 本文记录**产品意图、结构设计、阶段达标点与不可逆架构决策**。快速开始与仓库入口见 [README.md](README.md)；决策记录在第 10 节。
 
 ---
 
 ## 0. 一句话定位
 
-NovelHelper 不是"口水小说生成器"，而是**人机协商的创作系统**：
+RoboNovol（原占位名 NovelHelper）不是"口水小说生成器"，而是**人机协商的长篇创作系统**：
 
 > 先把"这本书是什么"谈清楚并固化成契约，再逐章生产，最后允许作者回头修改契约并传播影响。
 
@@ -251,22 +251,41 @@ NovelAI 的 `artist:xxx` 之所以能混合，是因为模型内部有**风格�
 
 ---
 
-## 8. 与现有实现的映射（已同步至双卡工坊阶段）
+## 8. 与现有实现的映射（v0.5 基线）
 
-| 模块 / 阶段 | 现状 | 剩余缺口（P1 / P2） |
+| 模块 / 阶段 | 当前实现状态 | 剩余缺口（P1 / P2） |
 |---|---|---|
-| 1 意图协商 | ✅ 访谈对话 + Story Bible（草稿与正式字段分离） | 理念 → 可判定准则的自动翻译 |
-| 2 大纲 | ✅ 卷级骨架（生成 + 确认）+ `assembler` 已自动定位并注入当前卷 | 卷纲人工编辑、卷级 policy UI |
-| 3 章节契约 | ✅ 章纲生成 → 暂停 → 编辑/批准 → 继续；含 `contract_version`、并发租约与乐观锁 | 滚动多章窗口审批、章级 override UI + `Proposal` 原语 |
-| 4 生成与验收 | ✅ 7 段流水线（含近章滚动摘要、原子状态写回、49 条零模型回归） | Critic 按关注面并行拆分、去 AI 味（De-Slop）代码检测 + 局部润色 |
-| 5 演进 | ✅ `chapter_refs` 全量同步 + 角色/线索/规则版本 `stale` 传播 | 真正的重规划、批量重写 |
-| 风格卡 | ✅ 离线跨章共识编译 + DNA 纯代码校验（warn-only）+ 自定义试金石 + 双写存储 + `/cards` 工坊 | 本书已验收高分章节的「自我采样」回流 |
-| 结构卡 | ✅ 去实体化 AST 反编译 + 四级确定性约束合并器 + 章型模板注入 | 卷级 `arcTemplate` 消费、语义层 `--with-llm` Eval 黄金集 |
-
-已具备的地基：`constraints.json` 与四级合并、双存储卡片系统（`cards/` + SQLite UUID/版本锁）、
-run/step 租约状态机、乐观锁、断点续跑、原子事实写回（Observer → Reflector）、只读 MCP Server。
+| **1 意图协商（`/bible`）** | ✅ 右侧全高 Copilot 抽屉 + 底部极薄快捷栏 + 上传 `.txt/.md` 提纲抽取 + SQLite 访谈记录持久化 + Story Bible 草案/正式字段分离 | 理念 → 可判定准则自动翻译；`Proposal` 字段级 diff 确认 |
+| **2 卷级骨架（`/bible`）** | ✅ 卷纲生成与确认 + `assembler` 按章序自动定位当前卷与下一卷注入上下文 | 卷纲人工可视化编辑、卷级 `policy` UI |
+| **3 章节契约（`/`）** | ✅ 动态 Zod 章纲契约 → HITL 暂停审批编辑 → `contract_version` 冻结 + 运行租约（`runs.lease_until`）+ 章节乐观锁（`chapters.version`） | 滚动多章审批窗口（D2）；章级 `override` UI + `Proposal` 原语（P1-4） |
+| **4 生成、审阅与去味** | ✅ 7 段 SSE 流水线 + 专职三席并行 Critic（`rules` / `info-boundary` / `beats`，复验精准单席路由）+ 通用多模型 De-Slop 三层扫描与受守卫的段落级异构手术润色 + 原子化章末状态写回 | `--with-llm` 语义层黄金 Eval 集（P1-5）；网关主备 Fallback 链与 Prefix Cache 排序（P2） |
+| **5 演进与世界状态** | ✅ 独立顶级「世界状态」Tab（角色 / 线索 / 情境记忆三层投影与审计）+ `chapter_refs` 全量同步 + `stale` 传播与人工确认 | `superseded` / `published` 章节态出口；自然语言变更提案（D7）与批量重规划 |
+| **风格卡（`/cards`）** | ✅ 跨章分层抽样 + Map-Reduce 共识编译 + 纯代码 DNA 校验（warn-only）+ 按 `sceneTypes` 路由 exemplar + 自定义 20~600 字试金石 A/B 盲测 + 双存储（`cards/` + SQLite）与防注入沙箱 | 从本书高分已验收章节自动「自我采样」回流建卡（P1-3） |
+| **结构卡（`/cards`）** | ✅ 去实体化 AST 统计反编译 + 四级确定性约束合并器（含命名空间与 merge log）+ 章型模板注入 + 外部结构卡 `block → warn` 降级 | 卷级 `arcTemplate` 消费 |
+| **工作台、设置与多语言** | ✅ 左侧项目管理树 + 章节快照完整恢复 + 人类友好续跑下拉 + 独立 `/settings`（左父级目录 + 10 席位异构路由）+ 动态 `languages/*.json`（中/英）+ 日/夜双主题同步 Favicon + 只读 MCP Server | Run Trace 耗时/Token 时间线页；SQLite FTS5 历史正文检索（P2） |
 
 ---
+
+## 9. 整体设计目标与阶段达标点（Acceptance Criteria）
+
+用工程可验证的**达标点**替代模糊的“好用/文笔好”，确保每一阶段迭代有明确完成定义（DoD）：
+
+### 9.1 总体北极星目标
+
+1. **长篇一致性可控**：200 章体量下，核心硬约束、角色信息边界（`knows / doesnt_know`）与伏笔账本均由确定性代码 + 上下文隔离审阅兜底，不依赖模型“记住前面”。
+2. **风格可度量、去味可手术**：文风通过「量化 DNA + 场景 exemplar + 外部可订阅 De-Slop 词库 + 异构局部润色」四件套闭环治理，改坏可单段回滚、零命中零 Token 损耗。
+3. **单机零运维、资产可流转**：单文件 SQLite + 纯文本 JSON 卡片与语言包；用户数据与密钥不出本机，社区卡片与规则源开箱导入且经过沙箱安检。
+
+### 9.2 分阶段达标矩阵
+
+| 阶段 | 核心目标 | 量化达标点（DoD） | 当前达成 |
+|---|---|---|---|
+| **M0 · 确定性基线（P0）** | 消除状态污染、并发脏写与断层上下文 | ① 卷纲与滚动摘要自动进入上下文；② 重复执行状态写回 100% 幂等；③ 同章并发运行与过期版本写入 100% 拦截；④ 零模型回归全绿 | ✅ **已达标** |
+| **M1 · 双卡体系（迭代 A/B）** | 离线编译可分享、可校验的风格/结构资产 | ① 单章孤例被共识隔离、恶意 Prompt 注入 100% 拦截；② 外部结构卡 `block` 自动降级 `warn`；③ 风格偏离仅告警绝不阻断生成；④ 四级约束合并确定可审计 | ✅ **已达标** |
+| **M2 · 质量护栏（P1-1 / P1-2）** | 提升审阅准确度并系统性消除多模型 AI 味 | ① Critic 拆分为 3 个上下文隔离并行席位，复验仅跑失败席；② 外部 GitHub Feed 失效时 100% 无缝回退历史版本，ReDoS 正则静态拦截；③ 局部润色严格守卫人名守恒与降分，异常单段回滚 | ✅ **已达标** |
+| **M3 · 创作者工作台与开放生态** | 达到日常长篇连载可用的交互完成度与开源合规 | ① 切换项目/刷新页面章节草稿、章纲、校验与访谈历史 0 丢失；② 全站吸顶面包屑 + 浮动侧边栏 + 自适应输入框；③ 动态 `languages/*.json` 键名 1:1 对齐校验；④ Apache-2.0 + `NOTICE` 创作者版权边界清晰；⑤ `tsc --noEmit` 0 错且 `eval` 63/63 全绿 | ✅ **已达标** |
+| **M4 · 闭环自进化（P1-3 ~ P1-5）** | 让系统越写越贴合作者本人声口，并具备语义回归能力 | ① 从本书已验收高分章自动抽取 7 类场景 exemplar 回流风格卡；② 章级 `override` UI 与共用 `Proposal` 原语落地；③ 建立 ≥15 条 `--with-llm` 语义层黄金样本集（实测真实违约/越界检出率 ≥ 85%） | 🚧 **下一阶段** |
+| **M5 · 规模化与可观测（P2）** | 支撑百章以上长篇高效检索、成本优化与高可用 | ① Run Trace 时间线可视化每步耗时与 Token 成本；② 模型网关支持多端点自动 Fallback；③ 稳定前缀置顶提升 Provider Prefix Cache 命中率；④ SQLite FTS5 全文检索历史章节与势力进度钟（D13.4） | 📋 **远期规划** |
 
 ---
 
@@ -370,6 +389,23 @@ type Proposal = {
 **理由**：单靠 Prompt 压不住底座模型的后训练分布偏好；用代码精准定位“哪几段油腻了”，再用异构模型只改这几段，成本最低且不破坏整章事实与节奏。
 
 **后果**：新增 `ai-slop` 纯代码校验器与可选 `polish` 席位；严禁 `polish` 改动事实、人名、代价与钩子。
+
+### D10 · 控制面解耦、快照恢复与防挤压工作台布局
+
+**决策**：
+- **控制面与操作台分离**：将模型网关、API Key、10 席位异构路由、主题与语言偏好统一剥离至独立 `/settings`（左父级目录 + 右主面板），主写作台左侧仅保留高频业务资产（项目树 / 作品设定 / 卡片挂载）。
+- **状态全部 DB 持久化**：章节正文/章纲/校验/待批准门禁按项目持久化快照，Story Bible 访谈记录落盘 `projects.bible_chat`（附件只存文件名与字数摘要防上下文膨胀），刷新与切换 Tab 零丢失。
+- **反纵向挤压 UI 规范**：全站长页面统一吸顶面包屑 + 浮动固定左侧栏；`/bible` 采用「主体双 Tab + 底部极薄快捷栏 + 右侧全高滑出式 Copilot 抽屉」避免表单与对话在 Y 轴互抢高度；全站多行输入框统一使用内容自适应 `AutoTextarea` 与等高 `.field-grid`。
+
+**理由**：长篇写作是高频长时间交互，刷新丢稿或滚动时丢失导航/对话挤压都会直接破坏创作心流。
+
+### D11 · 动态语言包发现与客户端打包边界隔离
+
+**决策**：
+- 所有 UI 文案外置到根目录 `languages/*.json`，由服务端 `/api/languages` 动态扫描暴露给 `/settings` 下拉框（路径白名单防穿越），并用回归测试强制约束核心语言包键名 1:1 对齐。
+- 严格遵守 Next.js 客户端/服务端打包边界：任何被 `"use client"` 页面作为运行时值导入的模块（如 `constraint-schema.ts`、`cards/schema.ts`、`slop/schema.ts`、`i18n.tsx`）绝不允许传递依赖 `node:*` 模块。
+
+**理由**：既方便社区通过新增一个 `languages/<lang>.json` 零改代码扩展语种，又避免 Webpack `UnhandledSchemeError` 类构建回归。
 
 ---
 
@@ -557,15 +593,15 @@ UI：角色面板 / 势力钟 / 线索看板 / 区域图 / 事件流
 
 | 实体 | 关键字段 | 现状 |
 |---|---|---|
-| `characters` | `location` / `condition` / `cast_status`(active·supporting·retired·cameo) / `last_seen_chapter` / `knows` / `doesnt_know` / `goals` | 字段部分存在，**但从未被写入** |
+| `characters` | `location` / `condition` / `cast_status`(active·supporting·retired·cameo) / `last_seen_chapter` / `knows` / `doesnt_know` / `goals` | ✅ 阶段 A/B 已落地章末自动写回与顶级世界状态看板；`cast_status` 细分留待阶段 C |
 | `items` | `holder_id` / `name` / `source_chapter` / `status` | 新增 |
 | `factions` | `name` / `attitude_to_protagonist` / `last_updated_chapter` | 新增 |
 | `faction_clocks` | `faction_id` / `name` / `size` / `filled` / `advance_on[]` | 新增 |
 | `regions` | `name` / `perceptible`(主角能否感知) / `state` | 新增 |
 | `events` | `chapter` / `kind` / `payload` / `caused_by` / `source`(onscreen·offscreen) | 新增 |
-| `threads` | 状态机 `open·active·dormant·paid·abandoned` + `last_touched_chapter` | 现在只有 open/paid |
+| `threads` | 状态机 `open·active·dormant·paid·abandoned` + `last_touched_chapter` | ✅ 已落地 `open / active / paid` 与逾期告警；`dormant / abandoned` 细分留待阶段 C |
 
-**最大缺口：`characters.state` 从来没被写过。** 不做回写就做视图，看板显示的是 seed 进去的初始值——等于假的。
+> **演进记录**：早期最大缺口「`characters.state` 从未回写」已在阶段 A 通过原子化章末抽取（`applyChapterExtract`）与情境记忆表（`memory_items`）补齐；当前剩余扩展为阶段 C/D 的参与度聚合与势力进度钟。
 
 ### 13.3 参与度：用代码算
 
@@ -612,12 +648,12 @@ UI：角色面板 / 势力钟 / 线索看板 / 区域图 / 事件流
 
 ### 13.6 落地顺序
 
-| 阶段 | 内容 | 依赖 | 价值 |
+| 阶段 | 内容 | 依赖 | 状态 |
 |---|---|---|---|
-| **A** | 章末事实抽取 + 回写（Observer → Reflector） | 无 | 让状态活过来；所有可视化的地基 |
-| **B** | 只读视图 v1：角色状态 + 线索看板（含 dormant 分组、待机时长） | A | 作者能看见漂移 |
-| **C** | 参与度统计 + 活跃/退场分组 | A | 便宜且好用 |
-| **D** | 势力 / 区域 / 进度钟 + 卷级预演 | 卷合同 | 宏大叙事的基础 |
+| **A** | 章末事实抽取 + 原子回写（Observer → Reflector）+ `memory_items` | 无 | ✅ 已落地 |
+| **B** | 顶级「世界状态」视图 v1：角色状态/人工编辑审计 + 线索看板 + 情境记忆升格 | A | ✅ 已落地 |
+| **C** | 参与度统计 + `cast_status` / `dormant` 细分分组 | A | 📋 规划中（P2） |
+| **D** | 势力 / 区域 / 进度钟 + 卷级预演 | 卷合同 | 📋 规划中（P2） |
 
 **A 是唯一的硬前置。** B/C 在 A 之后是纯投影 + 聚合查询，很快；D 需要先有卷合同。
 
