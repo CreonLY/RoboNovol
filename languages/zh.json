@@ -1,5 +1,5 @@
 {
-  "app.name": "NovelHelper",
+  "app.name": "RoboNovol",
   "app.subtitle": "分层上下文 · 故事状态机 · 契约校验",
   "nav.workbench": "写作台",
   "nav.world": "世界状态",
@@ -157,7 +157,7 @@
   "settings.catRoles": "分角色异构路由",
   "settings.catPrefs": "界面与语言偏好",
 
-  "cards.title": "NovelHelper · 卡片工坊",
+  "cards.title": "卡片工坊",
   "cards.subtitle": "离线双卡编译 · 跨章共识去噪 · 试金石盲测 · 去 AI 味规则库",
   "cards.syncDisk": "同步 cards/ 目录",
   "cards.uploadTitle": "1. 上传成书 / 样文编译",

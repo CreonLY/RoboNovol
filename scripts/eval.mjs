@@ -1587,7 +1587,7 @@ for (const c of cases) {
       const ok =
         list.some((x) => x.code === "zh" && x.label === "简体中文") &&
         list.some((x) => x.code === "en" && x.label === "English") &&
-        zhPack?.messages["app.name"] === "NovelHelper" &&
+        zhPack?.messages["app.name"] === "RoboNovol" &&
         enPack?.messages["nav.settings"] === "Settings" &&
         blockedTraversal;
       check(

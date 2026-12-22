@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ThemeToggle } from "../ThemeToggle";
 import { AutoTextarea } from "../AutoTextarea";
+import { BrandLogo } from "../BrandLogo";
 import { useI18n } from "@/lib/i18n";
 
 type BibleCharacter = {
@@ -267,7 +268,9 @@ export default function BiblePage() {
     <main className="app">
       <div className="sticky-header">
         <header className="topbar">
-          <h1>{t("bible.title")}</h1>
+          <h1>
+            <BrandLogo suffix={t("bible.title")} href="/" />
+          </h1>
           <span className="sub">{t("bible.subtitle")}</span>
           <span className="spacer" />
           {status && (

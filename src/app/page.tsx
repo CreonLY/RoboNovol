@@ -7,6 +7,7 @@ import type { ChapterSnapshot, WorkspaceTree } from "@/lib/workspace";
 import { useI18n } from "@/lib/i18n";
 import { ThemeToggle } from "./ThemeToggle";
 import { AutoTextarea } from "./AutoTextarea";
+import { BrandLogo } from "./BrandLogo";
 
 type PublicCfg = {
   baseUrl: string;
@@ -780,7 +781,9 @@ export default function Home() {
     <main className="app">
       <div className="sticky-header">
         <header className="topbar">
-          <h1>{t("app.name")}</h1>
+          <h1>
+            <BrandLogo />
+          </h1>
           <span className="sub">{t("app.subtitle")}</span>
           <div className="row" style={{ gap: 6, marginLeft: 8 }}>
             <button

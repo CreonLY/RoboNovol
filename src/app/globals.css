@@ -121,6 +121,47 @@ body {
   font-size: 18px;
   margin: 0;
   letter-spacing: 0.5px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.brand-link {
+  text-decoration: none;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+}
+
+.brand-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.brand-wordmark {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  color: var(--text);
+}
+
+.brand-o-robo {
+  color: var(--accent);
+}
+
+.brand-o-novo {
+  color: var(--text);
+}
+
+.brand-v-bridge {
+  color: var(--warn);
+}
+
+.brand-suffix {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-left: 2px;
 }
 
 .topbar .sub {

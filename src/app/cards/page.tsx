@@ -19,6 +19,7 @@ import {
 import type { MergeLogEntry } from "@/lib/project/manifest";
 import { ThemeToggle } from "../ThemeToggle";
 import { AutoTextarea } from "../AutoTextarea";
+import { BrandLogo } from "../BrandLogo";
 import { useI18n } from "@/lib/i18n";
 
 type CardListItem = {
@@ -472,7 +473,9 @@ export default function CardsWorkshopPage() {
     <main className="app">
       <div className="sticky-header">
         <header className="topbar">
-          <h1>{t("cards.title")}</h1>
+          <h1>
+            <BrandLogo suffix={t("cards.title")} href="/" />
+          </h1>
           <span className="sub">{t("cards.subtitle")}</span>
           <span className="spacer" />
           <button className="btn" disabled={busy} onClick={syncDisk}>

@@ -1,5 +1,5 @@
 {
-  "app.name": "NovelHelper",
+  "app.name": "RoboNovol",
   "app.subtitle": "Layered Context · Story State Machine · Contract Validation",
   "nav.workbench": "Workbench",
   "nav.world": "World State",
@@ -157,7 +157,7 @@
   "settings.catRoles": "Per-Role Model Routing",
   "settings.catPrefs": "Appearance & Language",
 
-  "cards.title": "NovelHelper · Card Workshop",
+  "cards.title": "Card Workshop",
   "cards.subtitle": "Dual-Card Compiler · Cross-Chapter Consensus · Trial Benchmarks · De-Slop Feeds",
   "cards.syncDisk": "Sync cards/ Folder",
   "cards.uploadTitle": "1. Upload Book / Sample to Compile",
