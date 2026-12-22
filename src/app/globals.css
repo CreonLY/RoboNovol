@@ -150,11 +150,11 @@ body {
 }
 
 .brand-o-novo {
-  color: var(--text);
+  color: var(--warn);
 }
 
 .brand-v-bridge {
-  color: var(--warn);
+  color: var(--text);
 }
 
 .brand-suffix {
