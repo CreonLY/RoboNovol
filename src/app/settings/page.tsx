@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { ModelConfigPatch, RoleName, RoleOverride } from "@/lib/config";
 import { useI18n } from "@/lib/i18n";
 import { ThemeToggle } from "../ThemeToggle";
+import { BrandLogo } from "../BrandLogo";
 
 type PublicCfg = {
   baseUrl: string;
@@ -137,7 +138,9 @@ export default function SettingsPage() {
     <main className="app">
       <div className="sticky-header">
         <header className="topbar">
-          <h1>{t("settings.title")}</h1>
+          <h1>
+            <BrandLogo suffix={t("settings.title")} href="/" />
+          </h1>
           <span className="sub">{t("settings.subtitle")}</span>
           <span className="spacer" />
           <a className="btn" href="/bible">

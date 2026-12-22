@@ -18,6 +18,8 @@ import {
 } from "@/lib/slop/schema";
 import type { MergeLogEntry } from "@/lib/project/manifest";
 import { ThemeToggle } from "../ThemeToggle";
+import { AutoTextarea } from "../AutoTextarea";
+import { BrandLogo } from "../BrandLogo";
 import { useI18n } from "@/lib/i18n";
 
 type CardListItem = {
@@ -471,7 +473,9 @@ export default function CardsWorkshopPage() {
     <main className="app">
       <div className="sticky-header">
         <header className="topbar">
-          <h1>{t("cards.title")}</h1>
+          <h1>
+            <BrandLogo suffix={t("cards.title")} href="/" />
+          </h1>
           <span className="sub">{t("cards.subtitle")}</span>
           <span className="spacer" />
           <button className="btn" disabled={busy} onClick={syncDisk}>
@@ -524,8 +528,9 @@ export default function CardsWorkshopPage() {
 
             <div className="field">
               <label>样文内容（支持多章成书，自动分层抽样）</label>
-              <textarea
-                rows={4}
+              <AutoTextarea
+                minHeight={96}
+                maxHeight={220}
                 value={rawText}
                 onChange={(e) => setRawText(e.target.value)}
                 placeholder="粘贴若干章或上传整本 TXT（≥120 字）…"
@@ -1056,8 +1061,9 @@ export default function CardsWorkshopPage() {
                                     删除样段
                                   </button>
                                 </div>
-                                <textarea
-                                  rows={3}
+                                <AutoTextarea
+                                  minHeight={76}
+                                  maxHeight={200}
                                   maxLength={350}
                                   value={ex.text}
                                   onChange={(e) => {
@@ -1255,8 +1261,9 @@ export default function CardsWorkshopPage() {
                           <label>
                             自定义白描大纲（20~600 字，当前 {customOutline.length}/600）
                           </label>
-                          <textarea
-                            rows={3}
+                          <AutoTextarea
+                            minHeight={80}
+                            maxHeight={220}
                             maxLength={600}
                             value={customOutline}
                             onChange={(e) => setCustomOutline(e.target.value)}
@@ -1587,8 +1594,9 @@ export default function CardsWorkshopPage() {
                   <h3 style={{ fontSize: 13, margin: "0 0 6px", color: "var(--muted)" }}>
                     本项目白名单（每行一个词，命中的专名或刻意用词不告警）
                   </h3>
-                  <textarea
-                    rows={3}
+                  <AutoTextarea
+                    minHeight={76}
+                    maxHeight={220}
                     value={whitelistText}
                     onChange={(e) => setWhitelistText(e.target.value)}
                     placeholder="如：止响、铜钥匙、河漂子…"

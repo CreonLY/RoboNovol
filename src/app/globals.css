@@ -121,6 +121,47 @@ body {
   font-size: 18px;
   margin: 0;
   letter-spacing: 0.5px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.brand-link {
+  text-decoration: none;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+}
+
+.brand-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.brand-wordmark {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  color: var(--text);
+}
+
+.brand-o-robo {
+  color: var(--accent);
+}
+
+.brand-o-novo {
+  color: var(--warn);
+}
+
+.brand-v-bridge {
+  color: var(--text);
+}
+
+.brand-suffix {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-left: 2px;
 }
 
 .topbar .sub {
@@ -241,9 +282,32 @@ textarea:focus {
 }
 
 textarea {
-  resize: vertical;
-  min-height: 72px;
-  line-height: 1.55;
+  resize: none;
+  min-height: 76px;
+  line-height: 1.6;
+  scrollbar-width: thin;
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+
+.field-grid > .field {
+  display: flex;
+  flex-direction: column;
+}
+
+.field-grid > .field > textarea {
+  flex: 1 0 auto;
+}
+
+@media (max-width: 720px) {
+  .field-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 textarea.mono,
@@ -631,12 +695,13 @@ input.mono {
   min-height: calc(100vh - 370px);
 }
 
-/* ── Story Bible：双栏 Tab 主体 + 底部主流 AI Chat 访谈栏 ──── */
+/* ── Story Bible（方案 A）：全高双 Tab 主体 + 底部极薄快捷栏 + 右侧全高 Copilot 抽屉 ── */
 .bible-shell {
   display: flex;
   flex-direction: column;
-  min-height: calc(100vh - 104px);
+  min-height: calc(100vh - 130px);
   gap: 16px;
+  padding-bottom: 12px;
 }
 
 .bible-form-grid {
@@ -665,38 +730,131 @@ input.mono {
   padding: 12px 14px;
 }
 
-.bible-chat-dock {
+.bible-quickbar-wrap {
   position: sticky;
-  bottom: 0;
-  z-index: 20;
+  bottom: 12px;
+  z-index: 25;
   margin-top: auto;
-  background: var(--bg);
-  padding: 12px 0 8px;
-  border-top: 1px solid var(--border);
-}
-
-.bible-chat-panel {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 12px 14px;
-  margin-bottom: 10px;
-  max-height: 300px;
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
 }
 
-.bible-composer {
+.bible-quickbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 12px;
-  padding: 10px 12px;
+  padding: 8px 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+
+.bible-quickbar:focus-within {
+  border-color: var(--accent);
+}
+
+.bible-quickbar input {
+  border: none;
+  background: transparent;
+  padding: 6px 4px;
+  font-size: 14px;
+  flex: 1;
+  min-width: 0;
+}
+
+.bible-quickbar input:focus {
+  border-color: transparent;
+}
+
+.copilot-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  background: rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(1px);
+}
+
+.copilot-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  height: 100vh;
+  width: min(520px, 94vw);
+  z-index: 50;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  transform: translateX(100%);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.copilot-drawer.open {
+  transform: translateX(0);
+  pointer-events: auto;
+}
+
+.copilot-drawer-head {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 8px;
-  box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.14);
+  background: var(--panel);
+}
+
+.copilot-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--surface-code);
+}
+
+.copilot-bubble {
+  border-radius: 10px;
+  padding: 10px 14px;
+  max-width: 90%;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13.5px;
+  line-height: 1.65;
+  border: 1px solid var(--border);
+}
+
+.copilot-bubble.user {
+  align-self: flex-end;
+  background: rgba(79, 156, 249, 0.14);
+}
+
+.copilot-bubble.assistant {
+  align-self: flex-start;
+  background: var(--panel);
+}
+
+.copilot-drawer-foot {
+  padding: 12px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bible-composer {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .bible-composer:focus-within {
@@ -707,10 +865,10 @@ input.mono {
   border: none;
   background: transparent;
   padding: 4px 2px;
-  min-height: 52px;
+  min-height: 56px;
   max-height: 180px;
-  resize: vertical;
-  font-size: 14px;
+  resize: none;
+  font-size: 13.5px;
   line-height: 1.6;
 }
 
