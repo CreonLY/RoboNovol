@@ -33,13 +33,14 @@ type Arc = {
 
 type Volumes = { totalChapters: number; arcs: Arc[]; notes: string };
 
+type Msg = { role: "user" | "assistant"; content: string; at?: string };
+
 type Snapshot = {
   status: { bible: string; volumes: string };
   bible: Bible;
   volumes: Volumes | null;
+  chatHistory?: Msg[];
 };
-
-type Msg = { role: "user" | "assistant"; content: string };
 
 type OutlineAttachment = {
   filename: string;
@@ -64,7 +65,7 @@ export default function BiblePage() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [form, setForm] = useState<Bible>(EMPTY);
   const [activeTab, setActiveTab] = useState<"bible" | "volumes">("bible");
-  const [chatOpen, setChatOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [messages, setMessages] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
   const [attachment, setAttachment] = useState<OutlineAttachment | null>(null);
@@ -81,6 +82,9 @@ export default function BiblePage() {
     const data = (await res.json()) as Snapshot;
     setSnap(data);
     setForm(data.bible);
+    if (Array.isArray(data.chatHistory)) {
+      setMessages(data.chatHistory);
+    }
   }, []);
 
   useEffect(() => {
@@ -90,7 +94,17 @@ export default function BiblePage() {
   useEffect(() => {
     const el = chatRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages, chatOpen]);
+  }, [messages, drawerOpen]);
+
+  // 支持 ESC 键快速关闭右侧访谈抽屉
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDrawerOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [drawerOpen]);
 
   const post = async (body: Record<string, unknown>) => {
     const res = await fetch("/api/bible", {
@@ -107,7 +121,6 @@ export default function BiblePage() {
     if (!file) return;
     try {
       let text = await file.text();
-      // 去掉 UTF-8 BOM
       text = text.replace(/^\uFEFF/, "").trim();
       if (!text) {
         setNotice(`文件 ${file.name} 为空`);
@@ -116,10 +129,9 @@ export default function BiblePage() {
       const truncated = text.length > MAX_OUTLINE_CHARS;
       const content = truncated ? text.slice(0, MAX_OUTLINE_CHARS) : text;
       setAttachment({ filename: file.name, content, truncated });
-      setChatOpen(true);
       setNotice(
         truncated
-          ? `已加载提纲 ${file.name}（超出 ${MAX_OUTLINE_CHARS} 字上限，已自动截断前 ${MAX_OUTLINE_CHARS} 字）`
+          ? `已加载提纲 ${file.name}（超出 ${MAX_OUTLINE_CHARS} 字上限，已自动截断）`
           : `已加载提纲 ${file.name}（${content.length.toLocaleString()} 字），点击发送让 AI 梳理入表`,
       );
     } catch (e) {
@@ -134,15 +146,16 @@ export default function BiblePage() {
     if ((!text && !attachment) || busy) return;
     setBusy(true);
     setNotice("");
-    setChatOpen(true);
+    // 发送时自动滑出右侧全高抽屉，方便立即阅读 AI 回复并与左侧设定对照
+    setDrawerOpen(true);
 
-    const history = messages;
+    const history = messages.map((m) => ({ role: m.role, content: m.content }));
     const displayUserMsg = attachment
       ? `📄 [${attachment.filename} · ${attachment.content.length.toLocaleString()} 字]${text ? `\n${text}` : ""}`
       : text;
 
     const currentAttachment = attachment;
-    setMessages([...history, { role: "user", content: displayUserMsg }]);
+    setMessages([...messages, { role: "user", content: displayUserMsg }]);
     setInput("");
     setAttachment(null);
 
@@ -163,9 +176,28 @@ export default function BiblePage() {
       setForm(bible);
       setMissing((data.missing as string[]) ?? []);
       setReady(Boolean(data.readyToConfirm));
-      setMessages((prev) => [...prev, { role: "assistant", content: String(data.reply) }]);
+      if (Array.isArray(data.chatHistory)) {
+        setMessages(data.chatHistory as Msg[]);
+      } else {
+        setMessages((prev) => [...prev, { role: "assistant", content: String(data.reply) }]);
+      }
       setActiveTab("bible");
       await load();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clearChat = async () => {
+    if (busy || messages.length === 0) return;
+    setBusy(true);
+    try {
+      await post({ action: "clear-chat" });
+      setMessages([]);
+      setMissing([]);
+      setNotice("访谈对话记录已清空（Story Bible 草案不受影响）");
     } catch (e) {
       setNotice(e instanceof Error ? e.message : String(e));
     } finally {
@@ -247,6 +279,15 @@ export default function BiblePage() {
               Volumes: {status.volumes}
             </span>
           )}
+          <button
+            type="button"
+            className={"btn " + (drawerOpen ? "primary" : "")}
+            onClick={() => setDrawerOpen((v) => !v)}
+          >
+            {drawerOpen
+              ? t("bible.chatCollapse")
+              : t("bible.chatExpand", { n: messages.length })}
+          </button>
           <a className="btn" href="/cards">
             {t("nav.cards")}
           </a>
@@ -269,13 +310,27 @@ export default function BiblePage() {
           <span className="crumb-active">
             {activeTab === "bible" ? t("bible.tabBible") : t("bible.tabVolumes")}
           </span>
+          {missing.length > 0 && (
+            <span className="badge warn" style={{ marginLeft: 8 }}>
+              {t("bible.missingPrefix")}: {missing.join("、")}
+            </span>
+          )}
           <span className="spacer" />
           {notice && <span className="badge ok">{notice}</span>}
         </nav>
       </div>
 
+      {/* 隐藏文件选择器（供底栏与抽屉共用） */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".txt,.md,.markdown,text/plain,text/markdown"
+        style={{ display: "none" }}
+        onChange={(e) => void handleOutlineFile(e.target.files?.[0])}
+      />
+
       <div className="bible-shell">
-        {/* ── 主体区：Story Bible & 卷级骨架 双 Tab ────────────────── */}
+        {/* ── 主体区（100% 无遮挡空间）：Story Bible & 卷级骨架 双 Tab ── */}
         <section className="card" style={{ flex: 1 }}>
           <div className="row" style={{ justifyContent: "space-between", marginBottom: 14 }}>
             <div className="tabs" style={{ marginBottom: 0 }}>
@@ -364,7 +419,7 @@ export default function BiblePage() {
                 <div className="field">
                   <label>{t("project.fieldPremise")}</label>
                   <textarea
-                    style={{ minHeight: 130 }}
+                    style={{ minHeight: 150 }}
                     value={form.premise}
                     onChange={(e) => setForm({ ...form, premise: e.target.value })}
                   />
@@ -374,7 +429,7 @@ export default function BiblePage() {
                   <div className="field grow">
                     <label>作者想表达的理念 / Theme</label>
                     <textarea
-                      style={{ minHeight: 72 }}
+                      style={{ minHeight: 82 }}
                       value={form.theme}
                       onChange={(e) => setForm({ ...form, theme: e.target.value })}
                     />
@@ -382,7 +437,7 @@ export default function BiblePage() {
                   <div className="field grow">
                     <label>预期阅读体验 / Reading Experience</label>
                     <textarea
-                      style={{ minHeight: 72 }}
+                      style={{ minHeight: 82 }}
                       value={form.readingExperience}
                       onChange={(e) => setForm({ ...form, readingExperience: e.target.value })}
                     />
@@ -393,7 +448,7 @@ export default function BiblePage() {
                   <label>早期高光锚点 / Highlights（每行一条）</label>
                   <textarea
                     className="mono"
-                    style={{ minHeight: 76 }}
+                    style={{ minHeight: 84 }}
                     value={form.highlights.join("\n")}
                     onChange={(e) =>
                       setForm({
@@ -414,7 +469,7 @@ export default function BiblePage() {
                 </div>
                 {form.mainCharacters.length === 0 ? (
                   <p className="hint">
-                    暂无主要角色。可在下方访谈栏直接输入设定或上传 `.txt` / `.md` 提纲文件自动抽取。
+                    暂无主要角色。可在底部快捷栏输入想法或上传 `.txt` / `.md` 提纲文件自动抽取。
                   </p>
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -500,55 +555,9 @@ export default function BiblePage() {
           )}
         </section>
 
-        {/* ── 底部浮动 AI Chat 访谈栏（主流对话布局 + 支持上传提纲） ── */}
-        <section className="bible-chat-dock">
-          <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
-            <div className="row" style={{ gap: 8 }}>
-              <strong style={{ fontSize: 13 }}>{t("bible.chatHeader")}</strong>
-              {missing.length > 0 && (
-                <span className="badge warn">
-                  {t("bible.missingPrefix")}: {missing.join("、")}
-                </span>
-              )}
-              {ready && <span className="badge ok">{t("bible.readyBadge")}</span>}
-            </div>
-            <button
-              type="button"
-              className="btn mini"
-              onClick={() => setChatOpen((v) => !v)}
-            >
-              {chatOpen
-                ? t("bible.chatCollapse")
-                : t("bible.chatExpand", { n: messages.length })}
-            </button>
-          </div>
-
-          {chatOpen && (
-            <div ref={chatRef} className="bible-chat-panel">
-              {messages.length === 0 && <span className="hint">{t("bible.chatEmpty")}</span>}
-              {messages.map((m, i) => (
-                <div
-                  key={i}
-                  style={{
-                    alignSelf: m.role === "user" ? "flex-end" : "flex-start",
-                    background:
-                      m.role === "user" ? "rgba(79, 156, 249, 0.14)" : "var(--panel-2)",
-                    border: "1px solid var(--border)",
-                    borderRadius: 10,
-                    padding: "10px 14px",
-                    maxWidth: "82%",
-                    whiteSpace: "pre-wrap",
-                    fontSize: 13,
-                    lineHeight: 1.65,
-                  }}
-                >
-                  {m.content}
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="bible-composer">
+        {/* ── 底部极薄快捷指令栏（不渲染对话历史，零纵向挤压） ── */}
+        {!drawerOpen && (
+          <div className="bible-quickbar-wrap">
             {attachment && (
               <div className="row">
                 <span className="attachment-chip">
@@ -569,6 +578,132 @@ export default function BiblePage() {
               </div>
             )}
 
+            <div className="bible-quickbar">
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => fileInputRef.current?.click()}
+                title={t("bible.uploadOutline")}
+              >
+                📎
+              </button>
+              <input
+                placeholder={t("bible.quickPlaceholder")}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    void send();
+                  }
+                }}
+                disabled={busy}
+              />
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setDrawerOpen(true)}
+              >
+                {t("bible.chatExpand", { n: messages.length })}
+              </button>
+              <button
+                className="btn primary"
+                type="button"
+                onClick={() => void send()}
+                disabled={busy || (!input.trim() && !attachment)}
+              >
+                {busy ? t("bible.sending") : t("bible.send")}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ── 右侧全高滑出式 Copilot 访谈抽屉 ───────────────────────── */}
+      {drawerOpen && (
+        <div
+          className="copilot-backdrop"
+          onClick={() => setDrawerOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+      <aside
+        className={"copilot-drawer " + (drawerOpen ? "open" : "")}
+        aria-label={t("bible.chatHeader")}
+      >
+        <div className="copilot-drawer-head">
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <div className="row" style={{ gap: 8 }}>
+              <strong>{t("bible.chatHeader")}</strong>
+              <span className="badge">{messages.length}</span>
+              {ready && <span className="badge ok">{t("bible.readyBadge")}</span>}
+            </div>
+            <div className="row" style={{ gap: 6 }}>
+              {messages.length > 0 && (
+                <button
+                  type="button"
+                  className="btn mini"
+                  disabled={busy}
+                  onClick={() => void clearChat()}
+                >
+                  {t("bible.clearChat")}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn mini"
+                onClick={() => setDrawerOpen(false)}
+              >
+                {t("bible.closeDrawer")} (Esc)
+              </button>
+            </div>
+          </div>
+          {missing.length > 0 && (
+            <div className="row">
+              <span className="badge warn">
+                {t("bible.missingPrefix")}: {missing.join("、")}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div ref={chatRef} className="copilot-drawer-body">
+          {messages.length === 0 && (
+            <span className="hint">{t("bible.chatEmpty")}</span>
+          )}
+          {messages.map((m, i) => (
+            <div
+              key={i}
+              className={"copilot-bubble " + (m.role === "user" ? "user" : "assistant")}
+            >
+              {m.content}
+            </div>
+          ))}
+        </div>
+
+        <div className="copilot-drawer-foot">
+          {attachment && (
+            <div className="row">
+              <span className="attachment-chip">
+                <span>
+                  📄 {attachment.filename} ({attachment.content.length.toLocaleString()} chars
+                  {attachment.truncated ? ", truncated" : ""})
+                </span>
+                <button
+                  type="button"
+                  className="btn mini"
+                  style={{ border: "none", padding: "0 4px" }}
+                  onClick={() => setAttachment(null)}
+                  aria-label="Remove attachment"
+                >
+                  ×
+                </button>
+              </span>
+            </div>
+          )}
+
+          <div className="bible-composer">
             <textarea
               placeholder={t("bible.chatPlaceholder")}
               value={input}
@@ -581,26 +716,15 @@ export default function BiblePage() {
               }}
               disabled={busy}
             />
-
             <div className="row" style={{ justifyContent: "space-between" }}>
-              <div className="row">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".txt,.md,.markdown,text/plain,text/markdown"
-                  style={{ display: "none" }}
-                  onChange={(e) => void handleOutlineFile(e.target.files?.[0])}
-                />
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={busy}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  {t("bible.uploadOutline")}
-                </button>
-              </div>
-
+              <button
+                type="button"
+                className="btn mini"
+                disabled={busy}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                {t("bible.uploadOutline")}
+              </button>
               <button
                 className="btn primary"
                 type="button"
@@ -611,8 +735,8 @@ export default function BiblePage() {
               </button>
             </div>
           </div>
-        </section>
-      </div>
+        </div>
+      </aside>
     </main>
   );
 }

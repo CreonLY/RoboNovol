@@ -276,6 +276,7 @@ export function getDb(): DatabaseSync {
   ensureColumn(db, "projects", "bible_status", "TEXT NOT NULL DEFAULT 'empty'");
   // 访谈中的工作副本：每轮对话都要落盘，否则关掉页面角色草案就丢了
   ensureColumn(db, "projects", "bible_draft", "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, "projects", "bible_chat", "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, "projects", "volume_outline", "TEXT NOT NULL DEFAULT '{}'");
   ensureColumn(db, "projects", "volume_status", "TEXT NOT NULL DEFAULT 'empty'");
   ensureColumn(db, "projects", "manifest_path", "TEXT NOT NULL DEFAULT ''");
@@ -384,6 +385,7 @@ export type ProjectRow = {
   highlights: string;
   bible_status: string;
   bible_draft: string;
+  bible_chat?: string;
   volume_outline: string;
   volume_status: string;
   manifest_path: string;

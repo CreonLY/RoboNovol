@@ -69,6 +69,39 @@ export const VolumeOutlineSchema = z.object({
 
 export type VolumeOutline = z.infer<typeof VolumeOutlineSchema>;
 
+export type BibleChatMessage = {
+  role: "user" | "assistant";
+  content: string;
+  at?: string;
+};
+
+const MAX_PERSISTED_CHAT = 60;
+
+export function loadBibleChat(project: ProjectRow): BibleChatMessage[] {
+  try {
+    const parsed = JSON.parse(project.bible_chat || "[]") as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (m): m is BibleChatMessage =>
+          Boolean(m) &&
+          typeof m === "object" &&
+          ((m as BibleChatMessage).role === "user" || (m as BibleChatMessage).role === "assistant") &&
+          typeof (m as BibleChatMessage).content === "string",
+      )
+      .slice(-MAX_PERSISTED_CHAT);
+  } catch {
+    return [];
+  }
+}
+
+export function saveBibleChat(projectId: string, messages: BibleChatMessage[]): void {
+  const trimmed = messages.slice(-MAX_PERSISTED_CHAT);
+  getDb()
+    .prepare("UPDATE projects SET bible_chat = ?, updated_at = ? WHERE id = ?")
+    .run(JSON.stringify(trimmed), nowIso(), projectId);
+}
+
 // ── 持久化 ────────────────────────────────────────────────────────────
 
 export function loadBible(project: ProjectRow): BibleDraft {

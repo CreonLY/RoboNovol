@@ -495,4 +495,5 @@ export const infraCases = [
   { id: "i18n/languages zh.json 与 en.json 键名 1:1 对齐且无空译文", kind: "i18n-parity" },
   { id: "i18n/动态扫描 languages/ 目录并拦截路径穿越 code", kind: "i18n-discovery" },
   { id: "bible/访谈支持上传 txt/md 提纲并自动拼装抽取 Prompt", kind: "bible-attachment" },
+  { id: "bible/访谈对话历史落盘 SQLite 并在刷新后完整恢复", kind: "bible-chat-persist" },
 ];

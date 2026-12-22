@@ -1625,6 +1625,24 @@ for (const c of cases) {
       continue;
     }
 
+    if (c.kind === "bible-chat-persist") {
+      const { getOrCreateDefaultProject } = await import("../src/lib/db.ts");
+      const { loadBibleChat, saveBibleChat } = await import("../src/lib/story/bible.ts");
+      const proj = getOrCreateDefaultProject();
+      saveBibleChat(proj.id, [
+        { role: "user", content: "新增角色阿尔法" },
+        { role: "assistant", content: "已记下阿尔法，请问他的公开登记身份是什么？" },
+      ]);
+      const reloaded = loadBibleChat(getOrCreateDefaultProject());
+      const ok =
+        reloaded.length === 2 &&
+        reloaded[0].role === "user" &&
+        reloaded[0].content.includes("阿尔法") &&
+        reloaded[1].role === "assistant";
+      check(c.id, ok, `count=${reloaded.length}`);
+      continue;
+    }
+
     if (c.kind === "apply") {
       const { getDb, getOrCreateDefaultProject } = await import("../src/lib/db.ts");
       const { applyChapterExtract } = await import("../src/lib/agent/state-apply.ts");

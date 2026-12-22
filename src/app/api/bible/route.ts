@@ -6,11 +6,14 @@ import {
   confirmBible,
   interviewTurn,
   loadBible,
+  loadBibleChat,
   loadVolumes,
+  saveBibleChat,
   saveBibleDraft,
   saveVolumes,
   currentProject,
 } from "@/lib/story/bible";
+import { nowIso } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -35,6 +38,7 @@ const BodySchema = z.discriminatedUnion("action", [
       .max(40)
       .default([]),
   }),
+  z.object({ action: z.literal("clear-chat") }),
   z.object({ action: z.literal("save"), bible: BibleDraftSchema }),
   z.object({ action: z.literal("confirm-bible") }),
   z.object({ action: z.literal("generate-volumes") }),
@@ -50,6 +54,7 @@ function snapshot() {
     },
     bible: loadBible(project),
     volumes: loadVolumes(project),
+    chatHistory: loadBibleChat(project),
     project: {
       title: project.title,
       genre: project.genre,
@@ -101,15 +106,30 @@ export async function POST(req: Request) {
         message: body.message,
         attachment: body.attachment,
       });
-      // 每轮都落盘：关掉页面不丢
+      // 每轮都落盘：关掉页面不丢 Bible 草案与访谈记录
       saveBibleDraft(project.id, result.bible);
+      const userBubble = body.attachment
+        ? `📄 [${body.attachment.filename} · ${body.attachment.content.length.toLocaleString()} 字]${body.message.trim() ? `\n${body.message.trim()}` : ""}`
+        : body.message.trim();
+      const persisted = [
+        ...loadBibleChat(project),
+        { role: "user" as const, content: userBubble, at: nowIso() },
+        { role: "assistant" as const, content: result.reply, at: nowIso() },
+      ];
+      saveBibleChat(project.id, persisted);
       return Response.json({
         reply: result.reply,
         bible: result.bible,
         missing: result.missing,
         readyToConfirm: result.readyToConfirm,
+        chatHistory: persisted,
         status: snapshot().status,
       });
+    }
+
+    if (body.action === "clear-chat") {
+      saveBibleChat(project.id, []);
+      return Response.json({ ok: true, ...snapshot() });
     }
 
     if (body.action === "save") {
