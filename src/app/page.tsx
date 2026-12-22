@@ -6,6 +6,7 @@ import type { AgentEvent } from "@/lib/agent/events";
 import type { ChapterSnapshot, WorkspaceTree } from "@/lib/workspace";
 import { useI18n } from "@/lib/i18n";
 import { ThemeToggle } from "./ThemeToggle";
+import { AutoTextarea } from "./AutoTextarea";
 
 type PublicCfg = {
   baseUrl: string;
@@ -1052,7 +1053,9 @@ export default function Home() {
 
             <div className="field">
               <label>{t("project.fieldPremise")}</label>
-              <textarea
+              <AutoTextarea
+                minHeight={84}
+                maxHeight={240}
                 value={project.premise}
                 onChange={(e) => setProject({ ...project, premise: e.target.value })}
                 placeholder={t("project.fieldPremisePlaceholder")}
@@ -1061,8 +1064,10 @@ export default function Home() {
 
             <div className="field">
               <label>{t("project.fieldStyleSample")}</label>
-              <textarea
+              <AutoTextarea
                 className="mono"
+                minHeight={84}
+                maxHeight={220}
                 value={project.styleSample}
                 onChange={(e) => setProject({ ...project, styleSample: e.target.value })}
                 placeholder={t("project.fieldStyleSamplePlaceholder")}
@@ -1320,9 +1325,10 @@ export default function Home() {
 
               <div className="field">
                 <label>{t("approval.fieldBeats")}</label>
-                <textarea
+                <AutoTextarea
                   className="mono"
-                  style={{ minHeight: 130 }}
+                  minHeight={130}
+                  maxHeight={300}
                   value={approval.beatsText}
                   onChange={(e) => setApproval({ ...approval, beatsText: e.target.value })}
                 />
@@ -1637,9 +1643,10 @@ export default function Home() {
                       <label className="hint" style={{ marginTop: 10, display: "block" }}>
                         已知（每行一条）
                       </label>
-                      <textarea
+                      <AutoTextarea
                         className="mono"
-                        style={{ minHeight: 80 }}
+                        minHeight={80}
+                        maxHeight={220}
                         value={editKnows}
                         onChange={(e) => setEditKnows(e.target.value)}
                       />

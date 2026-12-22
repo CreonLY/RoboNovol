@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ThemeToggle } from "../ThemeToggle";
+import { AutoTextarea } from "../AutoTextarea";
 import { useI18n } from "@/lib/i18n";
 
 type BibleCharacter = {
@@ -399,15 +400,15 @@ export default function BiblePage() {
           {activeTab === "bible" && (
             <div className="bible-form-grid">
               <div>
-                <div className="row">
-                  <div className="field grow">
+                <div className="field-grid">
+                  <div className="field">
                     <label>{t("project.fieldTitle")}</label>
                     <input
                       value={form.title}
                       onChange={(e) => setForm({ ...form, title: e.target.value })}
                     />
                   </div>
-                  <div className="field grow">
+                  <div className="field">
                     <label>{t("project.fieldGenre")}</label>
                     <input
                       value={form.genre}
@@ -418,26 +419,29 @@ export default function BiblePage() {
 
                 <div className="field">
                   <label>{t("project.fieldPremise")}</label>
-                  <textarea
-                    style={{ minHeight: 150 }}
+                  <AutoTextarea
+                    minHeight={130}
+                    maxHeight={360}
                     value={form.premise}
                     onChange={(e) => setForm({ ...form, premise: e.target.value })}
                   />
                 </div>
 
-                <div className="row">
-                  <div className="field grow">
+                <div className="field-grid">
+                  <div className="field">
                     <label>作者想表达的理念 / Theme</label>
-                    <textarea
-                      style={{ minHeight: 82 }}
+                    <AutoTextarea
+                      minHeight={84}
+                      maxHeight={240}
                       value={form.theme}
                       onChange={(e) => setForm({ ...form, theme: e.target.value })}
                     />
                   </div>
-                  <div className="field grow">
+                  <div className="field">
                     <label>预期阅读体验 / Reading Experience</label>
-                    <textarea
-                      style={{ minHeight: 82 }}
+                    <AutoTextarea
+                      minHeight={84}
+                      maxHeight={240}
                       value={form.readingExperience}
                       onChange={(e) => setForm({ ...form, readingExperience: e.target.value })}
                     />
@@ -446,9 +450,10 @@ export default function BiblePage() {
 
                 <div className="field" style={{ marginBottom: 0 }}>
                   <label>早期高光锚点 / Highlights（每行一条）</label>
-                  <textarea
+                  <AutoTextarea
                     className="mono"
-                    style={{ minHeight: 84 }}
+                    minHeight={84}
+                    maxHeight={240}
                     value={form.highlights.join("\n")}
                     onChange={(e) =>
                       setForm({
@@ -704,7 +709,9 @@ export default function BiblePage() {
           )}
 
           <div className="bible-composer">
-            <textarea
+            <AutoTextarea
+              minHeight={56}
+              maxHeight={180}
               placeholder={t("bible.chatPlaceholder")}
               value={input}
               onChange={(e) => setInput(e.target.value)}

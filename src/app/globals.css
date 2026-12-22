@@ -241,9 +241,32 @@ textarea:focus {
 }
 
 textarea {
-  resize: vertical;
-  min-height: 72px;
-  line-height: 1.55;
+  resize: none;
+  min-height: 76px;
+  line-height: 1.6;
+  scrollbar-width: thin;
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+
+.field-grid > .field {
+  display: flex;
+  flex-direction: column;
+}
+
+.field-grid > .field > textarea {
+  flex: 1 0 auto;
+}
+
+@media (max-width: 720px) {
+  .field-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 textarea.mono,
@@ -801,9 +824,9 @@ input.mono {
   border: none;
   background: transparent;
   padding: 4px 2px;
-  min-height: 64px;
+  min-height: 56px;
   max-height: 180px;
-  resize: vertical;
+  resize: none;
   font-size: 13.5px;
   line-height: 1.6;
 }
